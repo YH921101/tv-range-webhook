@@ -169,6 +169,12 @@ class TrackingIntegrityTests(unittest.IsolatedAsyncioTestCase):
         result=await pipeline.condition_stats(self.db,row)
         self.assertEqual((result['n'],result['avg_ret_10d']),(1,10))
 
+    async def test_monthly_refresh_includes_old_a_only_cohort(self):
+        await self.signal('old-a-only',day='2001-01-05',fired=False,
+                          shadows=[dict(method='A',fired=True,side='LONG',upper=120,lower=80)])
+        result=await summaries.monthly(self.db,None,False)
+        self.assertIn('2001-01',[r['month'] for r in result['reports']])
+
 
 class ExitLifecycleTests(unittest.TestCase):
     def test_stop_then_target_only_notifies_stop(self):

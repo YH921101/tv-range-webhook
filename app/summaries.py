@@ -136,7 +136,7 @@ async def monthly(db: Database, month: Optional[str], force: bool) -> Dict[str, 
             return await _monthly(db, month, force)
         previous = (datetime.now(JST).replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
         pending = await db.execute(
-            "SELECT DISTINCT substr(bar_date,1,7) AS month FROM signals WHERE mode != 'preview' AND c_fired = 1 "
+            "SELECT DISTINCT substr(bar_date,1,7) AS month FROM signals WHERE mode != 'preview' AND (a_fired=1 OR b_fired=1 OR c_fired=1) "
             "AND substr(bar_date,1,7) <= ? AND (NOT EXISTS "
             "(SELECT 1 FROM summary_sent WHERE summary_type = 'monthly_v2' AND target_date = substr(signals.bar_date,1,7)) "
             "OR NOT EXISTS (SELECT 1 FROM tracking t WHERE t.signal_id = signals.signal_id AND t.status = 'done' AND t.evaluation_version=2)) ORDER BY month",
