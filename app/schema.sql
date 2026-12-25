@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS tracking (
     signal_id        TEXT PRIMARY KEY REFERENCES signals(signal_id),
     entry_price      REAL NOT NULL,              -- 発生日の終値（第1段階）。翌日寄りに変える案あり
     side             TEXT NOT NULL,
+    method           TEXT NOT NULL DEFAULT '',
     return_basis     TEXT NOT NULL DEFAULT 'entry_price', -- 損益率は売建/買建価格が分母
     target_mid       REAL,
     target_upper     REAL,
@@ -172,10 +173,49 @@ CREATE TABLE IF NOT EXISTS tracking (
     days_tracked     INTEGER NOT NULL DEFAULT 0,
     status           TEXT NOT NULL DEFAULT 'open', -- open / done
     notified_exits   TEXT,                       -- 出口の合図をどれだけ通知したか（mid,target,stop）
+    evaluation_version INTEGER NOT NULL DEFAULT 0,
+    evaluation_end_date TEXT,
+    last_close REAL,
+    exit_events_json TEXT,
+    exit_pending INTEGER NOT NULL DEFAULT 0,
+    last_checked_at TEXT,
+    last_error TEXT,
+    exit_retry_at TEXT,
+    notify_after_date TEXT,
     updated_at       TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracking_status ON tracking(status);
+
+-- Independent, fixed-entry observations of each saved A/B/C fire.
+CREATE TABLE IF NOT EXISTS method_tracking (
+    signal_id TEXT NOT NULL REFERENCES signals(signal_id),
+    method TEXT NOT NULL,
+    entry_price REAL NOT NULL,
+    side TEXT NOT NULL,
+    target_mid REAL, target_upper REAL, stop_lower REAL,
+    return_basis TEXT NOT NULL DEFAULT 'entry_price',
+    d1_close REAL, d3_close REAL, d5_close REAL, d10_close REAL, d20_close REAL,
+    d1_ret_pct REAL, d3_ret_pct REAL, d5_ret_pct REAL, d10_ret_pct REAL, d20_ret_pct REAL,
+    max_up_pct_20 REAL, max_dn_pct_20 REAL,
+    hit_mid_day INTEGER, hit_target_day INTEGER, broke_stop_day INTEGER,
+    first_event TEXT, outcome TEXT,
+    last_tracked_date TEXT, days_tracked INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    evaluation_version INTEGER NOT NULL DEFAULT 0,
+    evaluation_end_date TEXT, last_close REAL, exit_events_json TEXT,
+    last_checked_at TEXT, last_error TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(signal_id,method)
+);
+CREATE INDEX IF NOT EXISTS idx_methods_status ON method_tracking(status,evaluation_version,last_checked_at);
+
+-- Preserve the original primary record before a historical correction.
+CREATE TABLE IF NOT EXISTS tracking_history (
+    signal_id TEXT NOT NULL, evaluation_version INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL, saved_at TEXT NOT NULL,
+    PRIMARY KEY(signal_id,evaluation_version)
+);
 
 -- -----------------------------------------------------
 -- 3. まとめ配信の二重送信防止（旧 Render を踏襲）

@@ -57,6 +57,30 @@ class Database:
                 continue
             await self.execute(s)
         await self._migrate_return_basis()
+        await self._migrate_tracking_evaluation()
+
+    async def _migrate_tracking_evaluation(self) -> None:
+        columns = {r['name'] for r in await self.execute('PRAGMA table_info(tracking)')}
+        additions = {
+            'method': "TEXT NOT NULL DEFAULT ''",
+            'evaluation_version': 'INTEGER NOT NULL DEFAULT 0',
+            'evaluation_end_date': 'TEXT', 'last_close': 'REAL', 'exit_events_json': 'TEXT',
+            'exit_pending': 'INTEGER NOT NULL DEFAULT 0', 'last_checked_at': 'TEXT',
+            'last_error': 'TEXT', 'exit_retry_at': 'TEXT', 'notify_after_date': 'TEXT',
+        }
+        for name, declaration in additions.items():
+            if name not in columns:
+                try:
+                    await self.execute(f'ALTER TABLE tracking ADD COLUMN {name} {declaration}')
+                except Exception:
+                    current = {r['name'] for r in await self.execute('PRAGMA table_info(tracking)')}
+                    if name not in current:
+                        raise
+        from datetime import datetime
+        # Blank method identifies pre-migration writers. Retry-safe even if a
+        # prior startup stopped halfway through ALTER TABLE statements.
+        cutoff = datetime.now(config.JST).date().isoformat()
+        await self.execute("UPDATE tracking SET notify_after_date=? WHERE method='' AND evaluation_version=0 AND notify_after_date IS NULL", [cutoff])
 
     async def _migrate_return_basis(self) -> None:
         """One-time, retry-safe correction of stored inverse short returns."""

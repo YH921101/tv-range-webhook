@@ -26,12 +26,17 @@ def yahoo_quote(symbol: str, exchange: str = "", tickerid: str = "") -> str:
     return sym
 
 
-async def fetch_daily_bars(symbol: str, exchange: str = "", tickerid: str = "", rng: str = "") -> Optional[List[Bar]]:
+async def fetch_daily_bars(symbol: str, exchange: str = "", tickerid: str = "", rng: str = "", *, start_date: str = "", end_date: str = "") -> Optional[List[Bar]]:
     quote = yahoo_quote(symbol, exchange, tickerid)
     if not quote:
         return None
     url = "https://query1.finance.yahoo.com/v8/finance/chart/" + quote
     params = {"range": rng or config.YAHOO_RANGE, "interval": "1d", "includePrePost": "false", "events": "history"}
+    if start_date:
+        params.pop('range')
+        params['period1'] = str(int(datetime.fromisoformat(start_date).replace(tzinfo=JST).timestamp()))
+        end = datetime.fromisoformat(end_date).replace(tzinfo=JST) + timedelta(days=1) if end_date else datetime.now(JST)
+        params['period2'] = str(int(end.timestamp()))
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
         async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers=headers) as client:

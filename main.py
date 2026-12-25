@@ -41,6 +41,8 @@ async def startup() -> None:
     STARTUP["turso_token"] = "あり" if config.TURSO_AUTH_TOKEN else "なし"
     try:
         await db.init_schema(schema_sql())
+        from app.tracking_store import seed_methods
+        await seed_methods(db)
         STARTUP["schema"] = "ok"
         STARTUP["error"] = None
     except Exception as exc:  # noqa: BLE001

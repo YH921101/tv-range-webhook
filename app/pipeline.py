@@ -261,15 +261,8 @@ async def _mark_notified(db: Database, symbol: str, side: str, bar_date: str) ->
 
 
 async def ensure_tracking(db: Database, row: Dict[str, Any]) -> None:
-    side = row.get("c_side") or row.get("b_side") or row.get("a_side") or "LONG"
-    exists = await db.scalar("SELECT COUNT(*) AS c FROM tracking WHERE signal_id = ?", [row["signal_id"]])
-    if exists:
-        return
-    await db.execute(
-        "INSERT INTO tracking (signal_id, entry_price, side, target_mid, target_upper, stop_lower, return_basis, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'entry_price', 'open', ?)",
-        [row["signal_id"], row.get("price"), side, row.get("ch_mid"), row.get("ch_upper") if side == "LONG" else row.get("ch_lower"),
-         row.get("ch_lower") if side == "LONG" else row.get("ch_upper"), now_jst()],
-    )
+    from .tracking_store import ensure_rows
+    await ensure_rows(db, row)
 
 
 async def condition_stats(db: Database, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -277,10 +270,13 @@ async def condition_stats(db: Database, row: Dict[str, Any]) -> Dict[str, Any]:
     r = await db.fetch_one(
         "SELECT COUNT(*) AS n, "
         "AVG(CASE WHEN t.hit_target_day IS NOT NULL THEN 100.0 ELSE 0 END) AS reach_rate_pct, "
-        "AVG(t.hit_target_day) AS avg_days, AVG(t.d10_ret_pct) AS avg_ret_10d "
+        "AVG(t.hit_target_day) AS avg_days, AVG(t.d10_ret_pct) AS avg_ret_10d, "
+        "AVG(CASE WHEN t.outcome='win' THEN 100.0 ELSE 0 END) AS target_first_rate_pct "
         "FROM signals s JOIN tracking t ON t.signal_id = s.signal_id "
-        "WHERE s.c_fired = 1 AND t.status = 'done' AND s.base_class = ? AND s.c_side = ? AND COALESCE(s.c_kind,'') = ?",
-        [row.get("base_class"), row.get("c_side"), row.get("c_kind") or ""],
+        "WHERE s.c_fired = 1 AND s.mode != 'preview' AND t.status = 'done' AND t.method='C' "
+        "AND t.evaluation_version=2 AND s.bar_date < ? AND t.evaluation_end_date < ? "
+        "AND s.base_class = ? AND s.c_side = ? AND COALESCE(s.c_kind,'') = ?",
+        [row.get('bar_date') or '', row.get('bar_date') or '', row.get("base_class"), row.get("c_side"), row.get("c_kind") or ""],
     )
     return dict(r) if r else {"n": 0}
 

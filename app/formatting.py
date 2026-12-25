@@ -202,40 +202,50 @@ def morning_message(date_text: str, rows: List[Dict[str, Any]], holding: Optiona
         lines.append("前日の候補なし。")
     for i, r in enumerate(rows, 1):
         side = "買" if (r.get("c_side") or "") == "LONG" else "売"
+        short = r.get('c_side') == 'SHORT'
         kind = KIND_JP.get(r.get("c_kind") or "", "")
         lines.append("%d. %s｜%s%s｜%s円｜中心 %s（%s）／端 %s（%s）／撤退 %s（%s）" % (
             i, display_name(r), side, ("・" + kind if kind and kind != "到達" else ""), yen2(r, r.get("price")),
             yen2(r, r.get("ch_mid")), pct_to(r.get("ch_mid"), r.get("price")),
-            yen2(r, r.get("ch_upper")), pct_to(r.get("ch_upper"), r.get("price")),
-            yen2(r, r.get("ch_lower")), pct_to(r.get("ch_lower"), r.get("price"))))
+            yen2(r, r.get("ch_lower") if short else r.get('ch_upper')), pct_to(r.get("ch_lower") if short else r.get('ch_upper'), r.get("price")),
+            yen2(r, r.get("ch_upper") if short else r.get('ch_lower')), pct_to(r.get("ch_upper") if short else r.get('ch_lower'), r.get("price"))))
         if r.get("tv_url"):
             lines.append("　　🔗 " + str(r["tv_url"]))
     if holding:
         lines.append("")
         lines.append("📌 追いかけ中（出口の目安）")
         for h in holding:
-            now = h.get("d1_close") or h.get("price")
-            lines.append("　・%s｜%s日目｜現値 %s円｜中心 %s（%s）／撤退 %s（%s）" % (
+            now = h.get("last_close") or h.get("price")
+            stop = h.get('ch_upper') if h.get('c_side') == 'SHORT' else h.get('ch_lower')
+            lines.append("　・%s｜%s日目｜最終終値 %s円｜中心 %s（%s）／撤退 %s（%s）" % (
                 display_name(h), h.get("days_tracked") or 0, yen2(h, now),
                 yen2(h, h.get("ch_mid")), pct_to(h.get("ch_mid"), now),
-                yen2(h, h.get("ch_lower")), pct_to(h.get("ch_lower"), now)))
+                yen2(h, stop), pct_to(stop, now)))
     lines.append("")
     lines.append("成行なら 9:00 寄り付き、または 15:00〜15:30。中心まで戻ったら半分、端の外で3本続けたら撤退。")
     return "\n".join(lines)
 
 
-def monthly_message(month_text: str, table: List[Dict[str, Any]], totals: Dict[str, Any]) -> str:
+def monthly_message(month_text: str, table: List[Dict[str, Any]], totals: Dict[str, Any], methods: Optional[List[Dict[str, Any]]] = None) -> str:
     completed = totals.get("completed", sum(int(t.get("n") or 0) for t in table))
     pending = totals.get("pending", 0)
-    lines = ["📈 月次集計 %s%s｜追跡完了 %d件／未完了 %d件" % (month_text, "（暫定）" if pending else "（確定）", completed, pending)]
+    lines = ["📈 月次集計 %s%s｜追跡完了 %d件／未完了 %d件" % (month_text, "（暫定）" if pending or totals.get('method_pending') else "（確定）", completed, pending)]
     lines.append("")
-    lines.append("区分｜件数｜到達率｜平均日数｜10日後平均｜最大逆行平均")
+    lines.append("方式C・方向／区分｜件数｜20日内到達｜目標先着｜到達日数｜10日後平均｜最大逆行平均")
     for t in table:
-        lines.append("%s %s｜%d｜%s%%｜%s日｜%s%%｜%s%%" % (
+        lines.append("%s %s %s｜%d｜%s%%｜%s%%｜%s日｜%s%%｜%s%%" % (
+            '空売り' if t.get('side') == 'SHORT' else '買い',
             CLASS_JP.get(t.get("base_class") or "", t.get("base_class") or "-"), KIND_JP.get(t.get("c_kind") or "", t.get("c_kind") or ""),
-            int(t.get("n") or 0), f(t.get("reach_rate_pct"), 0), f(t.get("avg_days"), 1), f(t.get("avg_ret_10d"), 1, True), f(t.get("avg_dd"), 1)))
+            int(t.get("n") or 0), f(t.get("reach_rate_pct"), 0), f(t.get('target_first_rate_pct'),0), f(t.get("avg_days"), 1), f(t.get("avg_ret_10d"), 1, True), f(t.get("avg_dd"), 1)))
     lines.append("")
-    lines.append("方式別（記録のみ含む）：A %s件 / B %s件 / C %s件" % (totals.get("a_n") or 0, totals.get("b_n") or 0, totals.get("c_n") or 0))
+    lines.append("発火件数（記録のみ含む）：A %s件 / B %s件 / C %s件" % (totals.get("a_n") or 0, totals.get("b_n") or 0, totals.get("c_n") or 0))
+    if methods is not None:
+        lines.append('方式別の独立観測｜完了件数｜20日内到達｜目標先着｜10日後平均')
+        for t in methods:
+            lines.append('%s %s｜%d｜%s%%｜%s%%｜%s%%' % (t['method'],'空売り' if t['side']=='SHORT' else '買い',
+                t['n'],f(t.get('reach_rate_pct'),0),f(t.get('target_first_rate_pct'),0),f(t.get('avg_ret_10d'),1,True)))
+        lines.append('方式別の未完了・未検証 %d件。同じ通知で複数方式が発火した記録も含む。' % totals.get('method_pending',0))
+    lines.append('評価v2：通知日終値からの価格観測。到達は撤退後も計測、目標先着は同日撤退を優先。費用・約定は含まない。')
     return "\n".join(lines)
 
 
@@ -251,7 +261,7 @@ def exit_line(row: Dict[str, Any], event: str, day: int, price: Optional[float],
     """手仕舞いの合図。保有中に見たい一行なので、短く。"""
     icon, what, advice = EXIT_JP.get(event, ("•", event, ""))
     side = "買い" if (row.get("side") or "LONG") != "SHORT" else "売り"
-    return "%s %s %s（%s）｜%s %s%s %s%%｜発生から%d営業日｜%s" % (
+    return "%s %s %s（%s）｜%s｜当日終値 %s%s %s%%｜発生から%d営業日｜%s" % (
         icon, row.get("symbol"), row.get("name") or "", side, what, _y(price), unit((row or {}).get("currency")),
         f(ret_pct, 1, True), day, advice)
 

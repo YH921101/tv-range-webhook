@@ -15,3 +15,27 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -p 'test_*.py'
       - run: python -m compileall -q app jobs main.py
+  repair_tracking_v2:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[repair-tracking-v2]')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: range-tracking
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Audit and repair saved observations without notifications
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m jobs.repair_tracking
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tracking-repair-v2
+          path: tracking-repair-report/

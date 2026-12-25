@@ -125,7 +125,7 @@ class DeliveryRegressionTests(unittest.IsolatedAsyncioTestCase):
         r=await self.db.fetch_one('SELECT s.*, t.entry_price,t.side,t.notified_exits FROM signals s JOIN tracking t USING(signal_id)')
         res={'hit_mid_day':1,'hit_target_day':1,'broke_stop_day':None}
         post=[Bar('2026-09-03',3700,3900,3690,3800,1000)]
-        self.assertEqual(await track.notify_exits(self.db,r,res,post),2)
+        self.assertEqual(await track.notify_exits(self.db,r,res,post),1)
         r=await self.db.fetch_one('SELECT s.*, t.entry_price,t.side,t.notified_exits FROM signals s JOIN tracking t USING(signal_id)')
         self.assertEqual(await track.notify_exits(self.db,r,res,post),0)
 
@@ -249,17 +249,19 @@ class DeliveryRegressionTests(unittest.IsolatedAsyncioTestCase):
         await self.signal()
         body=sample();body['signal_id']='second';body['symbol']='9999'
         await self.signal(body)
-        await self.db.execute("UPDATE tracking SET status='done' WHERE signal_id=?",[body['signal_id']])
+        await self.db.execute("UPDATE tracking SET status='done',evaluation_version=2 WHERE signal_id=?",[body['signal_id']])
+        await self.db.execute("UPDATE method_tracking SET status='done',evaluation_version=2 WHERE signal_id=?",[body['signal_id']])
         first=await summaries.monthly(self.db,'2026-09',False)
         self.assertEqual((first['completed'],first['pending']),(1,1))
-        self.assertFalse(await summaries.already_sent(self.db,'monthly','2026-09'))
+        self.assertFalse(await summaries.already_sent(self.db,'monthly_v2','2026-09'))
         before=self.send.await_count
         await summaries.monthly(self.db,'2026-09',False)
         self.assertEqual(self.send.await_count,before)
-        await self.db.execute("UPDATE tracking SET status='done'")
+        await self.db.execute("UPDATE tracking SET status='done',evaluation_version=2")
+        await self.db.execute("UPDATE method_tracking SET status='done',evaluation_version=2")
         final=await summaries.monthly(self.db,'2026-09',False)
         self.assertEqual((final['completed'],final['pending']),(2,0))
-        self.assertTrue(await summaries.already_sent(self.db,'monthly','2026-09'))
+        self.assertTrue(await summaries.already_sent(self.db,'monthly_v2','2026-09'))
         self.assertIn('追跡完了 2件／未完了 0件',self.send.call_args.args[1])
 
     async def test_partial_forum_send_resumes_in_same_thread(self):
@@ -282,23 +284,26 @@ class DeliveryRegressionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_done_tracking_with_failed_exits_is_still_retried(self):
         await self.signal()
-        await self.db.execute("UPDATE tracking SET status='done', hit_mid_day=1, hit_target_day=1")
-        post=[Bar(str(date(2026,9,3)+timedelta(days=i)),3800,3900,3790,3850,1000) for i in range(20)]
-        with patch.object(track,'get_db',return_value=self.db), patch.object(track.yahoo,'fetch_daily_bars',AsyncMock(return_value=post)):
+        events=json.dumps([dict(event='target',day=1,date='2026-09-03',close=3850)])
+        await self.db.execute("UPDATE tracking SET status='done',evaluation_version=2,hit_mid_day=1,hit_target_day=1,exit_pending=1,exit_events_json=?",[events])
+        await self.db.execute("UPDATE method_tracking SET status='done',evaluation_version=2")
+        with patch.object(track,'get_db',return_value=self.db), patch.object(track.yahoo,'fetch_daily_bars',AsyncMock(side_effect=AssertionError('completed rows must not refetch'))) as fetch:
             result=await track.run()
-        self.assertEqual(result['exit_alerts'],2)
-        self.assertEqual(await self.db.scalar('SELECT notified_exits FROM tracking'),'mid,target')
+        fetch.assert_not_awaited()
+        self.assertEqual(result['exit_alerts'],1)
+        self.assertEqual(await self.db.scalar('SELECT notified_exits FROM tracking'),'target')
 
     async def test_legacy_premature_month_marker_is_reopened(self):
         await self.signal()
-        await summaries.mark_sent(self.db,'monthly','2026-09',1)
+        await summaries.mark_sent(self.db,'monthly_v2','2026-09',1)
         provisional=await summaries.monthly(self.db,'2026-09',False)
         self.assertEqual(provisional['pending'],1)
-        self.assertFalse(await summaries.already_sent(self.db,'monthly','2026-09'))
-        await self.db.execute("UPDATE tracking SET status='done'")
+        self.assertFalse(await summaries.already_sent(self.db,'monthly_v2','2026-09'))
+        await self.db.execute("UPDATE tracking SET status='done',evaluation_version=2")
+        await self.db.execute("UPDATE method_tracking SET status='done',evaluation_version=2")
         final=await summaries.monthly(self.db,'2026-09',False)
         self.assertFalse(final['provisional'])
-        self.assertTrue(await summaries.already_sent(self.db,'monthly','2026-09'))
+        self.assertTrue(await summaries.already_sent(self.db,'monthly_v2','2026-09'))
 
     async def test_morning_does_not_reuse_an_older_notified_day(self):
         await self.signal()
