@@ -1,0 +1,900 @@
+//@version=6
+indicator("Range Fade v7.17（レンジ端の押し目・alert JSON）", shorttitle="Range v7", overlay=true, max_labels_count=500, max_lines_count=100, max_boxes_count=50)
+
+// =====================================================
+// Range Fade v7
+// -----------------------------------------------------
+// 一行で言うと
+//   「下端で2回止まった枠に、3回目が来たら鳴る。枠の外で3本続けて引けたら、その枠は終わり」
+//
+// 鳴る条件（買い側。売り側は上下を裏返すだけ）
+//   ① 下端での反応点が 2回以上（枠が効いている証拠）
+//   ② 枠の幅が ATR の 3〜15倍（狭すぎ・荒すぎを外す）
+//   ③ 枠の安定度が 0.70 以上（枠の線が動きすぎていない）
+//   ④ 位置が下端から 15% 以内。下端を割っても −15% までは可
+//   終わり：枠の外で 3本続けて引けたら崩れ（brokeUp / brokeDown）
+//
+// 判定に使わないもの（記録して JSON に載せるだけ）
+//   ・出来高、ギャップ（乖離）… Render 側で「注意点」の文章にする
+//   ・第1層（傾き÷ATR・効率比・移動平均による四分類）
+//       既定 useLayer1 = false。元の絞り込みに戻したいときだけ true にする
+//
+// 層の残り
+//   第2層 チャネル品質（端への反応点、幅÷ATR、期間安定度）
+//   第3層 位置％（15/85、深追い 5/95）＋ 枠の外の許容 ±15% ＋ 下端割れからの復帰（spring）
+//
+// そのほか
+//   ・方式 A（Raff）/ B（σ or 百分位）/ C（B＋層判定）を同じ足で同時に計算し、JSON に全部載せる
+//   ・alert(json) 1本＝1銘柄1本（Premium 400本の枠に収める）
+//     ウォッチリスト一括用に、軽い JSON を流す alertcondition を末尾に別途用意
+//   ・引け前速報（previewOn）は既定オフ。東証リアルタイム契約を入れてから on にする
+//   ・チャネルは分類ごとに色分け。反応点に印。買いゾーン・売りゾーンを塗る
+//
+// 使い方
+//  1. 日足チャートに載せる（第1段階は日足のみ）
+//  2. アラート作成 → 条件「Range v7」→「alert() 関数の呼び出しすべて」→ Webhook URL を設定
+//     メッセージ欄は空でよい（本文は alert() が JSON を渡す）
+//     ウォッチリスト一括で張るときは、ファイル末尾の「一括アラート用の出口」を参照
+//  3. 送信モード：通常は「シグナル時のみ」。全銘柄の毎日記録を取るなら「毎日1行」
+//
+// 詳しい仕様・パラメータの意味は「レンジ通知 Pine 設計書」を参照
+// =====================================================
+
+PINE_VERSION = "range_v7.17"
+
+// ---------- 入力：チャネル ----------
+gCh = "チャネル"
+length      = input.int(30, "回帰期間（固定のとき）", minval=10, group=gCh)
+lengthMode  = input.string("固定", "回帰期間の決め方", options=["固定", "自動（候補の中で最も安定した期間）"], group=gCh)
+autoLenMin  = input.int(20, "自動：最短の期間", minval=10, group=gCh)
+autoLenStep = input.int(5, "自動：刻み（5候補を試す）", minval=1, group=gCh)
+basisB      = input.string("σ×倍率", "方式B/C の幅の基準", options=["σ×倍率", "百分位"], group=gCh)
+sigmaMult   = input.float(2.0, "σ倍率", step=0.1, group=gCh)
+pctile      = input.float(90.0, "百分位（残差の上位％点）", minval=50, maxval=100, step=1.0, group=gCh)
+extendBars  = input.int(10, "右方向の延長本数", minval=0, group=gCh)
+showRaff    = input.bool(true, "方式A（Raff）の枠も薄く表示", group=gCh)
+
+// ---------- 入力：第1層 横ばい ----------
+gL1 = "第1層：横ばい判定"
+maxSlopeAtr = input.float(0.10, "傾き÷ATR の上限（1本あたり）", step=0.01, group=gL1)
+maxEffRatio = input.float(0.35, "効率比の上限（0=往復、1=一方向）", step=0.05, group=gL1)
+
+// ---------- 入力：傾いたチャネルの端（押し目・戻り）----------
+gPull = "傾いたチャネル（押し目・戻り売り）"
+allowPullLong  = input.bool(true,  "上昇チャネルの下端買い（押し目）を通知する", group=gPull)
+allowPullShort = input.bool(false, "下降チャネルの上端売り（戻り売り）を通知する", group=gPull)
+maxSlopeTrend  = input.float(0.30, "傾き÷ATR の上限（これを超える急な傾きは対象外）", step=0.05, group=gPull)
+
+// ---------- 入力：第1層 土台 ----------
+gBase = "第1層：土台判定（マニュアルの MA の向き）"
+flatThr        = input.float(-0.5, "横ばい以上とみなす変化率（％）", step=0.1, group=gBase)
+allowUptrend   = input.bool(true,  "通知する：上昇中のヨコヨコ（100MA上・週足上向き）", group=gBase)
+allowBottoming = input.bool(true,  "通知する：底値圏のヨコヨコ（100MA下・傾き横ばい）", group=gBase)
+allowDirless   = input.bool(false, "通知する：方向感なし（100MA上・週足下向き）", group=gBase)
+allowDowntrend = input.bool(true,  "通知する：下落中（反応点と反発確認を厳しく）", group=gBase)
+useLayer1      = input.bool(false, "第1層（傾き・効率比・土台の分類）を判定に使う。既定はオフ＝記録だけ", group=gBase)
+downMinTouchDn = input.int(3, "下落中のとき必要な下端反応点", minval=1, group=gBase)
+
+// ---------- 入力：第2層 品質 ----------
+gL2 = "第2層：チャネル品質"
+touchZonePct = input.float(15.0, "反応点：端から何％以内で「触れた」", step=1.0, group=gL2)
+touchExitPct = input.float(35.0, "反応点：何％まで戻れば「反応した」", step=1.0, group=gL2)
+minTouchSide = input.int(2, "必要な反応点（買いなら下端側の回数。2なら3回目の進入で発火）", minval=0, group=gL2)
+minTouchBoth = input.int(0, "必要な反応点（上下合計）。下端側の回数で足りるので既定は0＝使わない", minval=0, group=gL2)
+minWidthPct  = input.float(0.0, "幅の下限（％）。ATR倍率と重なるので既定は0＝使わない", step=0.5, group=gL2)
+minWidthAtr  = input.float(2.75, "幅÷ATR の下限（1日の値幅の何倍の値幅が取れるか）", step=0.5, group=gL2)
+maxWidthAtr  = input.float(15.0, "幅÷ATR の上限", step=0.5, group=gL2)
+stabDelta    = input.int(5, "安定性：期間を±何本ずらして比べるか", minval=2, group=gL2)
+minStability = input.float(0.65, "安定性の下限（0〜1）", step=0.05, group=gL2)
+
+// ---------- 入力：第3層 位置 ----------
+gL3 = "第3層：位置％"
+buyThresh   = input.float(15.0, "買い：位置％ 以下", step=1.0, group=gL3)
+sellThresh  = input.float(85.0, "売り：位置％ 以上", step=1.0, group=gL3)
+buyDeep     = input.float(5.0,  "買い増し：位置％ 以下", step=1.0, group=gL3)
+sellDeep    = input.float(95.0, "売り増し：位置％ 以上", step=1.0, group=gL3)
+confirmMode = input.string("陽線または上半分", "反発確認（買い側。売り側は逆）", options=["なし", "陽線", "陽線または上半分"], group=gL3)
+springBand  = input.float(10.0, "復帰（spring）：下端を割って戻ったとき、位置％がこの幅以内なら復帰扱い", step=1.0, group=gL3)
+outsideBand = input.float(15.0, "端の外へ出たときの許容（下端を割っても位置％がこの幅以内なら通知する）", step=1.0, minval=0, group=gL3)
+confirmWait = input.int(3, "反発確認を待つ本数（端に触れた足から）", minval=0, group=gL3)
+fireTiming  = input.string("端に入った足で出す（押し目を取りに行く）", "発火のタイミング", options=["端に入った足で出す（押し目を取りに行く）", "反発を確認してから出す"], group=gL3)
+enableSell  = input.bool(true, "売り側（上端）のシグナルも出す", group=gL3)
+
+// ---------- 入力：崩れ・材料 ----------
+gGuard = "崩れ・材料ガード（v6 と同じ）"
+volLen      = input.int(20, "出来高平均期間", minval=1, group=gGuard)
+volMult     = input.float(1.5, "出来高の急増とみなす倍率（注意点の材料。既定では判定に使わない）", step=0.1, group=gGuard)
+breakBars   = input.int(3, "崩れ：枠の外で何本続けて引けたら終わりにするか", minval=1, maxval=10, group=gGuard)
+breakUseVol = input.bool(false, "崩れの判定に出来高も使う（オフなら値動きだけで判定）", group=gGuard)
+excludeGaps = input.bool(false, "材料ギャップ日を除外する（既定はオフ。数字は送り、注意点として Render/AI が扱う）", group=gGuard)
+gapThresh   = input.float(10.0, "除外ギャップ幅（％）", step=0.5, group=gGuard)
+gapAtrMult  = input.float(3.0, "除外ギャップ：ATR の何倍以上か（0 で使わない）", step=0.5, minval=0, group=gGuard)
+
+// ---------- 入力：送信 ----------
+gSend = "送信"
+sendMode  = input.string("シグナル時のみ", "送信モード", options=["シグナル時のみ", "毎日1行（全銘柄の記録）"], group=gSend)
+previewOn   = input.bool(false, "引け前速報を出す（日足チャートのまま、場中に1回だけ）", group=gSend)
+previewBefore = input.int(60, "速報：引けの何分前に出すか（東証なら60で14:30）", minval=5, maxval=360, group=gSend)
+previewWidth  = input.int(25, "速報：その後この分数以内なら出してよい", minval=5, maxval=120, group=gSend)
+sendShadow = input.bool(true, "方式A/Bだけが発火した日も送る（記録用）", group=gSend)
+
+// ---------- 入力：表示 ----------
+gView = "表示"
+showTouches = input.bool(true, "反応点に印を付ける", group=gView)
+showZones   = input.bool(true, "買いゾーン・売りゾーンを塗る", group=gView)
+showShadowMarks = input.bool(false, "方式A/Bのシグナルも小さく表示", group=gView)
+showTable   = input.bool(true, "判定テーブルを表示", group=gView)
+tableSize   = input.string("small", "テーブルの文字", options=["tiny", "small", "normal"], group=gView)
+showRangeBg = input.bool(true, "三層をすべて通過している期間を薄く塗る", group=gView)
+showWhy     = input.bool(true, "方式A/Bだけが出た足に、方式Cが落ちた理由を表示", group=gView)
+
+// ---------- 入力：移動平均線（マニュアルの色に合わせる）----------
+gMA = "移動平均線"
+showMa5   = input.bool(true, "5MA（赤）", group=gMA)
+showMa10  = input.bool(true, "10MA（青）", group=gMA)
+showMa20  = input.bool(true, "20MA（橙）", group=gMA)
+showMa50  = input.bool(true, "50MA（緑）", group=gMA)
+showMa100 = input.bool(true, "100MA（紫）", group=gMA)
+maUpThr   = input.float(0.5, "MA「上向き」とみなす変化率（％）", step=0.1, group=gMA)
+
+// =====================================================
+// 共通関数
+// =====================================================
+f_num(v) =>
+    na(v) ? "null" : str.tostring(v, format.mintick)
+
+f_num2(v) =>
+    na(v) ? "null" : str.tostring(v, "#.##")
+
+f_int(v) =>
+    na(v) ? "null" : str.tostring(v)
+
+f_bool(v) =>
+    v ? "true" : "false"
+
+f_str(s) =>
+    "\"" + str.replace_all(str.replace_all(s, "\\", "/"), "\"", "'") + "\""
+
+f_pct(a, b) =>
+    na(a) or na(b) or b == 0 ? na : (a / b - 1.0) * 100.0
+
+// キリ番の刻み。人が意識する「区切りのいい値段」だけを拾いたいので粗くする。
+// 細かすぎると（3,000円台を100円刻みにするなど）どんな価格も必ずキリ番の近くになり、
+// 根拠として何も言っていないことになる。
+f_round_step(price) =>
+    float step = 100.0
+    step := price >= 1000 ? 500.0 : step
+    step := price >= 3000 ? 1000.0 : step
+    step := price >= 20000 ? 5000.0 : step
+    step
+
+f_round_up(price) =>
+    step = f_round_step(price)
+    math.ceil(price / step) * step
+
+f_round_down(price) =>
+    step = f_round_step(price)
+    math.floor(price / step) * step
+
+// 確定済み足だけを対象にした最大出来高日の実体レンジ（旧 Pine から移植）
+f_maxvol_body_range(startOffset, len, volAvgSeries) =>
+    float maxV = na
+    float outLow = na
+    float outHigh = na
+    float outAvg = na
+    for j = 0 to len - 1
+        i = startOffset + j
+        if not na(volume[i])
+            if na(maxV) or volume[i] > maxV
+                maxV := volume[i]
+                outLow := math.min(open[i], close[i])
+                outHigh := math.max(open[i], close[i])
+                outAvg := volAvgSeries[i]
+    outRatio = na(maxV) or na(outAvg) or outAvg == 0 ? na : maxV / outAvg
+    [outLow, outHigh, maxV, outRatio]
+
+// 回帰チャネル：中心・傾き・σ・最大乖離・百分位幅
+f_chan(len) =>
+    m = ta.linreg(close, len, 0)
+    s = m - ta.linreg(close, len, 1)
+    float ss = 0.0
+    float mx = 0.0
+    res = array.new_float(0)
+    for i = 0 to len - 1
+        float d = close[i] - (m - s * i)
+        ss += d * d
+        mx := math.max(mx, math.abs(d))
+        array.push(res, math.abs(d))
+    dv = math.sqrt(ss / len)
+    pc = array.size(res) > 0 ? array.percentile_linear_interpolation(res, pctile) : na
+    [m, s, dv, mx, pc]
+
+// 端への反応点：ゾーンに入って、戻ったら1回。戻った時点で数える
+// arrUp/arrDn には「ゾーンに入った足」のオフセットを積む（描画用）
+f_touches(len, midv, slopev, offv, zonePct, exitPct, arrUp, arrDn) =>
+    int tUp = 0
+    int tDn = 0
+    bool inLo = false
+    bool inHi = false
+    int loEnter = 0
+    int hiEnter = 0
+    if offv > 0
+        for i = len - 1 to 0
+            float lo_i = (midv - slopev * i) - offv
+            float w = 2.0 * offv
+            float pLow = (low[i] - lo_i) / w * 100.0
+            float pHigh = (high[i] - lo_i) / w * 100.0
+            float pCl = (close[i] - lo_i) / w * 100.0
+            if not inLo and pLow <= zonePct
+                inLo := true
+                loEnter := i
+            else if inLo and pCl >= exitPct
+                inLo := false
+                tDn += 1
+                array.push(arrDn, loEnter)
+            if not inHi and pHigh >= 100.0 - zonePct
+                inHi := true
+                hiEnter := i
+            else if inHi and pCl <= 100.0 - exitPct
+                inHi := false
+                tUp += 1
+                array.push(arrUp, hiEnter)
+    [tUp, tDn]
+
+f_weekly_pack() =>
+    ma5 = ta.sma(close, 5)
+    ma10 = ta.sma(close, 10)
+    ma20 = ta.sma(close, 20)
+    [ma5[1], ma10[1], ma20[1], ma5[2], ma10[2], ma20[2]]
+
+// =====================================================
+// 基礎データ
+// =====================================================
+atr = ta.atr(14)
+volAvg = ta.sma(volume, volLen)
+volAvg20 = ta.sma(volume, 20)
+ma5 = ta.sma(close, 5)
+ma10 = ta.sma(close, 10)
+ma20 = ta.sma(close, 20)
+ma50 = ta.sma(close, 50)
+ma100 = ta.sma(close, 100)
+
+[wMa5, wMa10, wMa20, wMa5p, wMa10p, wMa20p] = request.security(syminfo.tickerid, "W", f_weekly_pack(), lookahead=barmerge.lookahead_off)
+
+// =====================================================
+// 回帰期間の自動選択（候補ごとに安定性を計り、最も安定した期間を使う）
+// =====================================================
+f_off(dv, mx, pc) =>
+    basisB == "σ×倍率" ? dv * sigmaMult : pc
+
+f_stab(len) =>
+    [m, sl, dv, mx, pc] = f_chan(len)
+    [mP, slP, dvP, mxP, pcP] = f_chan(len + stabDelta)
+    [mM, slM, dvM, mxM, pcM] = f_chan(math.max(10, len - stabDelta))
+    o = f_off(dv, mx, pc)
+    oP = f_off(dvP, mxP, pcP)
+    oM = f_off(dvM, mxM, pcM)
+    float st = na
+    if atr > 0 and o > 0
+        sSlope = math.max(math.abs(sl - slP), math.abs(sl - slM)) / atr
+        sWidth = math.max(math.abs(oP / o - 1.0), math.abs(oM / o - 1.0))
+        st := 1.0 - math.min(1.0, math.max(sSlope / maxSlopeAtr, sWidth))
+    wPct = o > 0 ? 2.0 * o / close * 100.0 : na
+    wAtr = o > 0 and atr > 0 ? 2.0 * o / atr : na
+    sAtr = atr > 0 ? math.abs(sl) / atr : na
+    ok = not na(wPct) and not na(wAtr) and not na(sAtr) and wPct >= minWidthPct and wAtr >= minWidthAtr and wAtr <= maxWidthAtr and sAtr <= maxSlopeAtr
+    [st, ok]
+
+len1 = autoLenMin
+len2 = autoLenMin + autoLenStep
+len3 = autoLenMin + autoLenStep * 2
+len4 = autoLenMin + autoLenStep * 3
+len5 = autoLenMin + autoLenStep * 4
+[st1, ok1] = f_stab(len1)
+[st2, ok2] = f_stab(len2)
+[st3, ok3] = f_stab(len3)
+[st4, ok4] = f_stab(len4)
+[st5, ok5] = f_stab(len5)
+
+// 通過している候補の中で最も安定したもの。無ければ全候補で最も安定したもの
+f_better(stA, okA, lenA, stB, okB, lenB) =>
+    // A を今の最良、B を挑戦者として、B が勝てば B を返す
+    float sA = na(stA) ? -1.0 : stA
+    float sB = na(stB) ? -1.0 : stB
+    bool bWins = (okB and not okA) or (okB == okA and sB > sA)
+    [bWins ? stB : stA, bWins ? okB : okA, bWins ? lenB : lenA]
+
+[bestSt, bestOk, bestLen] = f_better(st1, ok1, len1, st2, ok2, len2)
+[bestSt2, bestOk2, bestLen2] = f_better(bestSt, bestOk, bestLen, st3, ok3, len3)
+[bestSt3, bestOk3, bestLen3] = f_better(bestSt2, bestOk2, bestLen2, st4, ok4, len4)
+[bestSt4, bestOk4, bestLen4] = f_better(bestSt3, bestOk3, bestLen3, st5, ok5, len5)
+int lenUse = lengthMode == "固定" ? length : bestLen4
+
+// =====================================================
+// チャネル（3方式）
+// =====================================================
+[mid, slope, dev, maxAbs, pctOff] = f_chan(lenUse)
+lenP = lenUse + stabDelta
+lenM = math.max(10, lenUse - stabDelta)
+[midP, slopeP, devP, maxAbsP, pctOffP] = f_chan(lenP)
+[midM, slopeM, devM, maxAbsM, pctOffM] = f_chan(lenM)
+
+offA = maxAbs
+offB = basisB == "σ×倍率" ? dev * sigmaMult : pctOff
+offBP = basisB == "σ×倍率" ? devP * sigmaMult : pctOffP
+offBM = basisB == "σ×倍率" ? devM * sigmaMult : pctOffM
+
+upperA = mid + offA
+lowerA = mid - offA
+upperB = mid + offB
+lowerB = mid - offB
+
+posA = offA > 0 ? (close - lowerA) / (2.0 * offA) * 100.0 : na
+posB = offB > 0 ? (close - lowerB) / (2.0 * offB) * 100.0 : na
+
+widthPct = offB > 0 ? 2.0 * offB / close * 100.0 : na
+widthAtr = offB > 0 and atr > 0 ? 2.0 * offB / atr : na
+
+// =====================================================
+// 第1層：横ばい判定
+// =====================================================
+slopeAtr = atr > 0 ? math.abs(slope) / atr : na
+effDen = math.sum(math.abs(close - close[1]), lenUse - 1)
+effRatio = effDen > 0 ? math.abs(close - close[lenUse - 1]) / effDen : na
+l1Flat = not na(slopeAtr) and not na(effRatio) and slopeAtr <= maxSlopeAtr and effRatio <= maxEffRatio
+// 横ばいではないが、傾きが穏やかなチャネル（マニュアルの「上昇トレンドの押し目」に当たる場面）
+l1Pull = not l1Flat and not na(slopeAtr) and slopeAtr <= maxSlopeTrend
+slopeUp = not na(slope) and slope > 0
+string slopeLabel = na(slopeAtr) ? "?" : l1Flat ? "横ばい" : slopeAtr > maxSlopeTrend ? "急" : slopeUp ? "緩い上昇" : "緩い下降"
+
+// =====================================================
+// 第1層：土台判定（四分類）
+// =====================================================
+ma20Chg5 = f_pct(ma20, ma20[5])
+ma100Chg20 = f_pct(ma100, ma100[20])
+wMa5Chg = f_pct(wMa5, wMa5p)
+wMa10Chg = f_pct(wMa10, wMa10p)
+above100 = not na(ma100) and close > ma100
+ma20FlatUp = not na(ma20Chg5) and ma20Chg5 >= flatThr
+weeklyOk = not na(wMa5Chg) and not na(wMa10Chg) and wMa5Chg >= flatThr and wMa10Chg >= flatThr
+
+string baseClass = "downtrend"
+if above100 and weeklyOk
+    baseClass := "uptrend_pause"
+else if above100
+    baseClass := "directionless"
+else if ma20FlatUp or (not na(wMa5Chg) and wMa5Chg >= flatThr)
+    baseClass := "bottoming"
+
+// MA の向き（テーブル用。5・10 は3本前比、20 は5本前比、50 は10本前比、100 は20本前比）
+ma5Chg3 = f_pct(ma5, ma5[3])
+ma10Chg3 = f_pct(ma10, ma10[3])
+ma50Chg10 = f_pct(ma50, ma50[10])
+wMa20Chg = f_pct(wMa20, wMa20p)
+ma5Kairi = f_pct(close, ma5)
+barsAboveMa5 = ta.barssince(close < ma5)
+var int closeUpStreak = 0
+closeUpStreak := close > close[1] ? closeUpStreak + 1 : 0
+f_dir(chg) =>
+    na(chg) ? "?" : chg >= maUpThr ? "↑" : chg >= flatThr ? "→" : "↓"
+
+baseAllowed = (baseClass == "uptrend_pause" and allowUptrend) or (baseClass == "bottoming" and allowBottoming) or (baseClass == "directionless" and allowDirless) or (baseClass == "downtrend" and allowDowntrend)
+
+// =====================================================
+// 第2層：チャネル品質（方式Bの枠に対して）
+// =====================================================
+touchUpArr = array.new_int(0)
+touchDnArr = array.new_int(0)
+[touchUp, touchDn] = f_touches(lenUse, mid, slope, offB, touchZonePct, touchExitPct, touchUpArr, touchDnArr)
+
+stabSlope = atr > 0 ? math.max(math.abs(slope - slopeP), math.abs(slope - slopeM)) / atr : na
+stabWidth = offB > 0 ? math.max(math.abs(offBP / offB - 1.0), math.abs(offBM / offB - 1.0)) : na
+stability = na(stabSlope) or na(stabWidth) ? na : 1.0 - math.min(1.0, math.max(stabSlope / maxSlopeAtr, stabWidth))
+
+l2Width = not na(widthPct) and not na(widthAtr) and widthPct >= minWidthPct and widthAtr >= minWidthAtr and widthAtr <= maxWidthAtr
+l2Stab = not na(stability) and stability >= minStability
+l2TouchBuy = touchDn >= minTouchSide and (touchUp + touchDn) >= minTouchBoth and (not useLayer1 or baseClass != "downtrend" or touchDn >= downMinTouchDn)
+l2TouchSell = touchUp >= minTouchSide and (touchUp + touchDn) >= minTouchBoth
+l2Buy = l2Width and l2Stab and l2TouchBuy
+l2Sell = l2Width and l2Stab and l2TouchSell
+
+// =====================================================
+// 崩れの判定と、注意点の材料（出来高・ギャップ）
+// =====================================================
+volSpike = not na(volAvg) and volume > volAvg * volMult
+// 枠の外で何本続けて引けたかを数える（既定は3本で崩れ）
+var int outUpCount = 0
+var int outDnCount = 0
+outUpCount := not na(upperB) and close > upperB ? outUpCount + 1 : 0
+outDnCount := not na(lowerB) and close < lowerB ? outDnCount + 1 : 0
+brokeUp = outUpCount >= breakBars
+brokeDown = outDnCount >= breakBars
+// 崩れはレンジが壊れたかどうかの判定なので、既定では値動きだけで決める
+breakUp = brokeUp and (not breakUseVol or volSpike)
+breakDown = brokeDown and (not breakUseVol or volSpike)
+breakBar = breakUp or breakDown
+// 崩れは連続すると毎足出るので、最初の足だけを「事象」にする
+breakUpEvent = breakUp and not breakUp[1]
+breakDownEvent = breakDown and not breakDown[1]
+breakEvent = breakUpEvent or breakDownEvent
+
+gapPct = na(close[1]) ? na : math.abs(open - close[1]) / close[1] * 100.0
+// 材料ギャップ：％と ATR 倍率のどちらかを超えたら「大きなギャップ」とみなす。
+// 既定では発火を止めない（excludeGaps はオフ）。判定に混ぜず、注意点として JSON で送る。
+// ％だけだと、値動きの大きい銘柄（半導体など）は普段の米国株つれ安でも引っかかり、
+// 値動きの小さい銘柄はいつまでも引っかからない。ATR 倍率がその両方を埋める。
+atrPct = not na(atr) and not na(close[1]) and close[1] > 0 ? atr / close[1] * 100.0 : na
+gapByPct = not na(gapPct) and gapPct >= gapThresh
+gapByAtr = gapAtrMult > 0 and not na(gapPct) and not na(atrPct) and gapPct >= atrPct * gapAtrMult
+eventBar = excludeGaps and (gapByPct or gapByAtr)
+canFade = not eventBar and not breakBar
+
+// =====================================================
+// 第3層：位置％・反発確認・復帰
+// =====================================================
+bullBar = close > open
+upperHalf = (high - low) > 0 ? (close - low) / (high - low) >= 0.5 : true
+bearBar = close < open
+lowerHalf = (high - low) > 0 ? (close - low) / (high - low) <= 0.5 : true
+// 「端に入った足で出す」を選んだときは、反発確認を待たずにその足で出す（押し目を取りに行く）
+immediateFire = fireTiming == "端に入った足で出す（押し目を取りに行く）"
+confirmBuy = immediateFire ? true : confirmMode == "なし" ? true : confirmMode == "陽線" ? bullBar : (bullBar or upperHalf)
+confirmSell = immediateFire ? true : confirmMode == "なし" ? true : confirmMode == "陽線" ? bearBar : (bearBar or lowerHalf)
+// 下落中は反発確認を必ず要求する
+confirmBuyEff = immediateFire ? true : baseClass == "downtrend" ? (bullBar or upperHalf) and confirmBuy : confirmBuy
+
+// 方式A（Raff、絞り込みなし）
+aBuy = canFade and ta.crossunder(posA, buyThresh) and posA > buyDeep
+aBuyDeep = canFade and ta.crossunder(posA, buyDeep)
+aSell = canFade and ta.crossover(posA, sellThresh) and posA < sellDeep
+aSellDeep = canFade and ta.crossover(posA, sellDeep)
+
+// 方式B（幅だけ変更、絞り込みなし）
+bBuy = canFade and ta.crossunder(posB, buyThresh) and posB > buyDeep
+bBuyDeep = canFade and ta.crossunder(posB, buyDeep)
+bSell = canFade and ta.crossover(posB, sellThresh) and posB < sellDeep
+bSellDeep = canFade and ta.crossover(posB, sellDeep)
+bSpringBuy = canFade and posB[1] < 0 and posB >= 0 and posB <= buyThresh + springBand
+bSpringSell = canFade and posB[1] > 100 and posB <= 100 and posB >= sellThresh - springBand
+// 端の外へ出た足そのものも構えにする（割れ／抜け。許容幅の中にいるあいだだけ）
+bBuyOut = canFade and ta.crossunder(posB, 0.0)
+bSellOut = canFade and ta.crossover(posB, 100.0)
+
+// 方式C（B ＋ 三層 ＋ 反発確認）
+// 端に触れた足（A/B の発火）を「構え」とし、そこから confirmWait 本以内に反発確認の足が出たら発火する。
+// 触れた足そのものが陽線なら同じ足で出る。触れた足が陰線でも、翌日以降の陽線で拾える。
+// 第1層を使わない設定のときは、枠の質（第2層）と入る場所（第3層）だけで決める。
+// 傾き・効率比・土台の分類は計算して JSON と判定テーブルに載せるが、門にはしない。
+gateRangeBuy = (not useLayer1 or (l1Flat and baseAllowed)) and l2Buy and confirmBuyEff
+gateRangeSell = (not useLayer1 or (l1Flat and baseAllowed)) and l2Sell and confirmSell
+// 押し目：上向きの緩いチャネル ＋ 上昇中の土台（100MA上・週足上向き）＋ 日足20MA が横ばい以上 ＋ 反応点あり
+gatePullBuy = useLayer1 and allowPullLong and l1Pull and slopeUp and baseClass == "uptrend_pause" and ma20FlatUp and l2Buy and confirmBuy
+// 戻り売り：下向きの緩いチャネル ＋ 下落中の土台
+gatePullSell = useLayer1 and allowPullShort and l1Pull and not slopeUp and baseClass == "downtrend" and l2Sell and confirmSell
+gateBuy = gateRangeBuy or gatePullBuy
+gateSell = enableSell and (gateRangeSell or gatePullSell)
+isPullBuy = gatePullBuy and not gateRangeBuy
+isPullSell = gatePullSell and not gateRangeSell
+
+// 構え（端に触れた事象）。種類も覚えておく
+touchBuyEvt = bBuy or bBuyDeep or bBuyOut or bSpringBuy
+touchSellEvt = bSell or bSellDeep or bSellOut or bSpringSell
+var int armBuyBar = na
+var int armSellBar = na
+var string armBuyKind = ""
+var string armSellKind = ""
+var int firedBuyArm = na
+var int firedSellArm = na
+if touchBuyEvt
+    armBuyBar := bar_index
+    armBuyKind := bSpringBuy ? "spring" : (not na(posB) and posB < 0) ? "outside" : bBuyDeep ? "deep" : "entry"
+if touchSellEvt
+    armSellBar := bar_index
+    armSellKind := bSpringSell ? "spring" : (not na(posB) and posB > 100) ? "outside" : bSellDeep ? "deep" : "entry"
+
+// 構えが有効な窓：触れてから confirmWait 本以内、かつ位置％がまだ端の近く、かつ崩れていない
+waitBars = immediateFire ? 0 : confirmWait
+inBuyWindow = not na(armBuyBar) and bar_index - armBuyBar <= waitBars and not na(posB) and posB <= buyThresh + springBand and posB >= -outsideBand and canFade
+inSellWindow = not na(armSellBar) and bar_index - armSellBar <= waitBars and not na(posB) and posB >= sellThresh - springBand and posB <= 100 + outsideBand and canFade
+
+cBuyFire = inBuyWindow and gateBuy and (na(firedBuyArm) or firedBuyArm != armBuyBar)
+cSellFire = inSellWindow and gateSell and (na(firedSellArm) or firedSellArm != armSellBar)
+if cBuyFire
+    firedBuyArm := armBuyBar
+if cSellFire
+    firedSellArm := armSellBar
+
+cBuy = cBuyFire and armBuyKind == "entry"
+cBuyDeep = cBuyFire and armBuyKind == "deep"
+cBuyOut = cBuyFire and armBuyKind == "outside"
+cSpringBuy = cBuyFire and armBuyKind == "spring"
+cSell = cSellFire and armSellKind == "entry"
+cSellDeep = cSellFire and armSellKind == "deep"
+cSellOut = cSellFire and armSellKind == "outside"
+cSpringSell = cSellFire and armSellKind == "spring"
+waitingBuy = inBuyWindow and not cBuyFire and (na(firedBuyArm) or firedBuyArm != armBuyBar)
+waitingSell = inSellWindow and not cSellFire and (na(firedSellArm) or firedSellArm != armSellBar)
+
+cFired = cBuyFire or cSellFire
+bFired = bBuy or bBuyDeep or bBuyOut or bSell or bSellDeep or bSellOut or bSpringBuy or bSpringSell
+aFired = aBuy or aBuyDeep or aSell or aSellDeep
+
+string cSide = cBuyFire ? "LONG" : cSellFire ? "SHORT" : ""
+bool cViaPull = cBuyFire and isPullBuy or cSellFire and isPullSell
+string cKind = cViaPull ? "pullback" : cSpringBuy or cSpringSell ? "spring" : cBuyOut or cSellOut ? "outside" : cBuyDeep or cSellDeep ? "deep" : cBuy or cSell ? "entry" : ""
+string bSide = bBuy or bBuyDeep or bBuyOut or bSpringBuy ? "LONG" : bSell or bSellDeep or bSellOut or bSpringSell ? "SHORT" : ""
+string aSide = aBuy or aBuyDeep ? "LONG" : aSell or aSellDeep ? "SHORT" : ""
+
+// 落ちた理由（方式Cが出なかったときの説明。テーブルとJSON用）
+f_reason_buy(checkConfirm) =>
+    string r = "-"
+    if not canFade
+        r := eventBar ? "ガード:材料ギャップ" : "ガード:崩れ"
+    else if useLayer1 and not l1Flat and not l1Pull
+        r := "L1:傾きが急"
+    else if useLayer1 and not l1Flat and l1Pull and not slopeUp
+        r := "L1:下降チャネル"
+    else if useLayer1 and not l1Flat and l1Pull and not (allowPullLong and baseClass == "uptrend_pause" and ma20FlatUp)
+        r := "L1:押し目は上昇中の土台のみ"
+    else if useLayer1 and l1Flat and not baseAllowed
+        r := "L1:土台=" + baseClass
+    else if not l2Width
+        r := "L2:幅"
+    else if not l2Stab
+        r := "L2:安定性"
+    else if not l2TouchBuy
+        r := "L2:反応点"
+    else if checkConfirm and not (l1Flat ? confirmBuyEff : confirmBuy)
+        r := "L3:反発確認待ち"
+    r
+
+f_reason_sell(checkConfirm) =>
+    string r = "-"
+    if not canFade
+        r := eventBar ? "ガード:材料ギャップ" : "ガード:崩れ"
+    else if useLayer1 and not l1Flat and not l1Pull
+        r := "L1:傾きが急"
+    else if useLayer1 and not l1Flat and l1Pull and slopeUp
+        r := "L1:上昇チャネル（売りは対象外）"
+    else if useLayer1 and not l1Flat and l1Pull and not (allowPullShort and baseClass == "downtrend")
+        r := "L1:戻り売りは無効"
+    else if useLayer1 and l1Flat and not baseAllowed
+        r := "L1:土台=" + baseClass
+    else if not l2Width
+        r := "L2:幅"
+    else if not l2Stab
+        r := "L2:安定性"
+    else if not l2TouchSell
+        r := "L2:反応点"
+    else if checkConfirm and not confirmSell
+        r := "L3:反発確認待ち"
+    r
+
+string reasonBuy = f_reason_buy(true)
+string reasonSell = f_reason_sell(true)
+// テーブル用：構えている側があればその側の理由。構えが無ければ反発確認は見ずに「端待ち」
+string reasonIdle = f_reason_buy(false)
+string failReason = waitingBuy or inBuyWindow ? reasonBuy : waitingSell or inSellWindow ? reasonSell : (reasonIdle == "-" ? "-（端に触れるのを待つ）" : reasonIdle)
+
+// =====================================================
+// 根拠の材料（旧 Pine から必要な分だけ）
+// =====================================================
+roundUp = f_round_up(close)
+roundDown = f_round_down(close)
+bodyHigh = math.max(open, close)
+bodyLow = math.min(open, close)
+bodyHigh20 = ta.highest(bodyHigh[1], 20)
+bodyHigh40 = ta.highest(bodyHigh[1], 40)
+bodyHigh60 = ta.highest(bodyHigh[1], 60)
+bodyLow20 = ta.lowest(bodyLow[1], 20)
+bodyLow40 = ta.lowest(bodyLow[1], 40)
+bodyLow60 = ta.lowest(bodyLow[1], 60)
+[vz1Low, vz1High, vz1Vol, vz1Ratio] = f_maxvol_body_range(1, 20, volAvg20)
+[vz2Low, vz2High, vz2Vol, vz2Ratio] = f_maxvol_body_range(21, 20, volAvg20)
+[vz3Low, vz3High, vz3Vol, vz3Ratio] = f_maxvol_body_range(41, 20, volAvg20)
+volRatio1 = volume[1] > 0 ? volume / volume[1] : na
+volRatio20 = volAvg20 > 0 ? volume / volAvg20 : na
+changePct = f_pct(close, close[1])
+
+// =====================================================
+// 描画：チャネル・ゾーン・反応点
+// =====================================================
+colUptrend = color.new(#1D5F68, 0)
+colBottom = color.new(#2B6CA8, 0)
+colDirless = color.new(#8A949E, 0)
+colDown = color.new(#C97A1E, 0)
+colClass = baseClass == "uptrend_pause" ? colUptrend : baseClass == "bottoming" ? colBottom : baseClass == "directionless" ? colDirless : colDown
+colBuyZone = color.new(#2B6CA8, 88)
+colSellZone = color.new(#B93C39, 88)
+
+var line lMid = na
+var line lUp = na
+var line lLo = na
+var line lUpA = na
+var line lLoA = na
+var line lBuyZ = na
+var line lSellZ = na
+var linefill lfBuy = na
+var linefill lfSell = na
+var label lblClass = na
+var label[] touchLbls = array.new<label>()
+
+if barstate.islast
+    line.delete(lMid)
+    line.delete(lUp)
+    line.delete(lLo)
+    line.delete(lUpA)
+    line.delete(lLoA)
+    line.delete(lBuyZ)
+    line.delete(lSellZ)
+    linefill.delete(lfBuy)
+    linefill.delete(lfSell)
+    label.delete(lblClass)
+    int x1 = bar_index - (lenUse - 1)
+    int x2 = bar_index + extendBars
+    float mStart = mid - slope * (lenUse - 1)
+    float mEnd = mid + slope * extendBars
+    lMid := line.new(x1, mStart, x2, mEnd, xloc=xloc.bar_index, color=color.new(colClass, 30), style=line.style_dashed, width=1)
+    lUp := line.new(x1, mStart + offB, x2, mEnd + offB, xloc=xloc.bar_index, color=colClass, width=2)
+    lLo := line.new(x1, mStart - offB, x2, mEnd - offB, xloc=xloc.bar_index, color=colClass, width=2)
+    if showRaff
+        lUpA := line.new(x1, mStart + offA, x2, mEnd + offA, xloc=xloc.bar_index, color=color.new(colClass, 75), style=line.style_dotted, width=1)
+        lLoA := line.new(x1, mStart - offA, x2, mEnd - offA, xloc=xloc.bar_index, color=color.new(colClass, 75), style=line.style_dotted, width=1)
+    if showZones and offB > 0
+        float zb = 2.0 * offB * buyThresh / 100.0
+        float zs = 2.0 * offB * (100.0 - sellThresh) / 100.0
+        lBuyZ := line.new(x1, mStart - offB + zb, x2, mEnd - offB + zb, xloc=xloc.bar_index, color=color.new(colClass, 100))
+        lSellZ := line.new(x1, mStart + offB - zs, x2, mEnd + offB - zs, xloc=xloc.bar_index, color=color.new(colClass, 100))
+        lfBuy := linefill.new(lLo, lBuyZ, colBuyZone)
+        lfSell := linefill.new(lSellZ, lUp, colSellZone)
+    string classJp = baseClass == "uptrend_pause" ? "上昇中のヨコヨコ" : baseClass == "bottoming" ? "底値圏" : baseClass == "directionless" ? "方向感なし" : "下落中"
+    // 分類ラベルは延長した先ではなく「今の足」の上端に置き、左上へ伸ばす（画面外に出ない）
+    lblClass := label.new(bar_index, mid + offB, classJp + "  反応 上" + str.tostring(touchUp) + "/下" + str.tostring(touchDn), xloc=xloc.bar_index, style=label.style_label_lower_right, color=color.new(colClass, 15), textcolor=color.white, size=size.small)
+    // 反応点の印
+    if array.size(touchLbls) > 0
+        for k = 0 to array.size(touchLbls) - 1
+            label.delete(array.get(touchLbls, k))
+        array.clear(touchLbls)
+    if showTouches
+        if array.size(touchDnArr) > 0
+            for k = 0 to array.size(touchDnArr) - 1
+                int off = array.get(touchDnArr, k)
+                touchLbls.push(label.new(bar_index - off, low[off], "", xloc=xloc.bar_index, style=label.style_circle, color=color.new(#2B6CA8, 20), size=size.tiny))
+        if array.size(touchUpArr) > 0
+            for k = 0 to array.size(touchUpArr) - 1
+                int off = array.get(touchUpArr, k)
+                touchLbls.push(label.new(bar_index - off, high[off], "", xloc=xloc.bar_index, style=label.style_circle, color=color.new(#B93C39, 20), size=size.tiny))
+
+// 方式A/B は出たのに C が出なかった足に、その時点の「落ちた理由」を付ける（過去の足にも残る）
+if showWhy and (aFired or bFired) and not cFired
+    bool sideLong = (bFired ? bSide : aSide) == "LONG"
+    label.new(bar_index, sideLong ? low : high, sideLong ? reasonBuy : reasonSell, xloc=xloc.bar_index, style=sideLong ? label.style_label_up : label.style_label_down, color=color.new(#8A949E, 35), textcolor=color.white, size=size.tiny)
+
+// 移動平均線（マニュアルの色：5 赤・10 青・20 橙・50 緑・100 紫）
+plot(showMa5 ? ma5 : na, "5MA", color=color.new(#E53935, 0), linewidth=1)
+plot(showMa10 ? ma10 : na, "10MA", color=color.new(#1E88E5, 0), linewidth=1)
+plot(showMa20 ? ma20 : na, "20MA", color=color.new(#FB8C00, 0), linewidth=2)
+plot(showMa50 ? ma50 : na, "50MA", color=color.new(#43A047, 0), linewidth=2)
+plot(showMa100 ? ma100 : na, "100MA", color=color.new(#8E24AA, 0), linewidth=2)
+
+// 三層をすべて通過している期間（＝レンジとして扱ってよい期間）を薄く塗る
+rangeValid = (not useLayer1 or (l1Flat and baseAllowed or (l1Pull and slopeUp and allowPullLong and baseClass == "uptrend_pause" and ma20FlatUp) or (l1Pull and not slopeUp and allowPullShort and baseClass == "downtrend"))) and l2Width and l2Stab and (l2TouchBuy or l2TouchSell)
+bgcolor(showRangeBg and rangeValid ? color.new(colClass, 90) : na)
+
+// 構え（端に触れた足）。ここから confirmWait 本以内の反発確認で発火する
+plotshape(not immediateFire and touchBuyEvt, "構え（買い）", shape.square, location.belowbar, color.new(#C97A1E, 0), size=size.tiny)
+plotshape(not immediateFire and touchSellEvt, "構え（売り）", shape.square, location.abovebar, color.new(#C97A1E, 0), size=size.tiny)
+
+// シグナル（方式C は大きく、A/B は任意で小さく）
+plotshape(cBuy or cBuyDeep, "C 買い", shape.triangleup, location.belowbar, color.new(#2B6CA8, 0), size=size.small, text="買")
+plotshape(cBuyOut, "C 割れ買い", shape.triangleup, location.belowbar, color.new(#2B6CA8, 0), size=size.small, text="割れ")
+plotshape(cSpringBuy, "C 復帰買い", shape.diamond, location.belowbar, color.new(#2B6CA8, 0), size=size.small, text="復帰")
+plotshape(cSell or cSellDeep, "C 売り", shape.triangledown, location.abovebar, color.new(#B93C39, 0), size=size.small, text="売")
+plotshape(cSellOut, "C 抜け売り", shape.triangledown, location.abovebar, color.new(#B93C39, 0), size=size.small, text="抜け")
+plotshape(cSpringSell, "C 復帰売り", shape.diamond, location.abovebar, color.new(#B93C39, 0), size=size.small, text="復帰")
+plotshape(showShadowMarks and bFired and not cFired, "B のみ", shape.circle, location.belowbar, color.new(#8A949E, 40), size=size.tiny)
+plotshape(showShadowMarks and aFired and not bFired and not cFired, "A のみ", shape.circle, location.belowbar, color.new(#8A949E, 70), size=size.tiny)
+plotshape(breakUpEvent, "崩れ↑", shape.xcross, location.abovebar, color.new(#C97A1E, 0), size=size.small, text="崩れ")
+plotshape(breakDownEvent, "崩れ↓", shape.xcross, location.belowbar, color.new(#C97A1E, 0), size=size.small, text="崩れ")
+
+// =====================================================
+// 判定テーブル
+// =====================================================
+f_signed(v) =>
+    na(v) ? "-" : (v >= 0 ? "+" : "") + str.tostring(v, "#.#")
+
+var table t = table.new(position.top_right, 2, 17, border_width=1)
+f_cell(r, k, v, col) =>
+    tsz = tableSize == "tiny" ? size.tiny : tableSize == "normal" ? size.normal : size.small
+    table.cell(t, 0, r, k, text_size=tsz, text_halign=text.align_left)
+    table.cell(t, 1, r, v, text_size=tsz, text_color=col, text_halign=text.align_left)
+
+if barstate.islast and showTable
+    string okFlat = l1Flat ? "通過" : "×"
+    string okBase = baseAllowed ? "通過" : "×"
+    string classJp2 = baseClass == "uptrend_pause" ? "上昇中" : baseClass == "bottoming" ? "底値圏" : baseClass == "directionless" ? "方向感なし" : "下落中"
+    color cOk = color.new(#1D5F68, 0)
+    color cNg = color.new(#B93C39, 0)
+    color cMute = color.new(#4A5763, 0)
+    f_cell(0, "期間/幅", str.tostring(lenUse) + (lengthMode == "固定" ? "" : "(自動)") + " " + (basisB == "σ×倍率" ? "σ" + str.tostring(sigmaMult) : "P" + str.tostring(pctile)), cMute)
+    f_cell(1, "位置％ (B/A)", (na(posB) ? "-" : str.tostring(posB, "#")) + "% / " + (na(posA) ? "-" : str.tostring(posA, "#")) + "%", cMute)
+    f_cell(2, useLayer1 ? "L1 傾き" : "傾き（記録）", slopeLabel + "  傾き" + str.tostring(slopeAtr, "#.##") + " 効率" + str.tostring(effRatio, "#.##"), not useLayer1 ? cMute : l1Flat ? cOk : (l1Pull ? color.new(#C97A1E, 0) : cNg))
+    f_cell(3, useLayer1 ? "L1 土台" : "土台（記録）", (useLayer1 ? okBase + "  " : "") + classJp2 + (above100 ? "（100MA上）" : "（100MA下）"), not useLayer1 ? cMute : baseAllowed ? cOk : cNg)
+    f_cell(4, "L2 反応点", "上" + str.tostring(touchUp) + " / 下" + str.tostring(touchDn), (l2TouchBuy or l2TouchSell) ? cOk : cNg)
+    f_cell(5, "L2 幅", (l2Width ? "通過" : "×") + "  " + str.tostring(widthPct, "#.#") + "% / " + str.tostring(widthAtr, "#.#") + "ATR", l2Width ? cOk : cNg)
+    f_cell(6, "L2 安定性", (l2Stab ? "通過" : "×") + "  " + str.tostring(stability, "#.##"), l2Stab ? cOk : cNg)
+    f_cell(7, "方式C", cFired ? (cSide + " " + cKind) : (waitingBuy ? "買い構え中 " + failReason : waitingSell ? "売り構え中 " + failReason : failReason), cFired ? cOk : (waitingBuy or waitingSell ? color.new(#C97A1E, 0) : cMute))
+    f_cell(8, "上端", str.tostring(upperB, format.mintick) + "（" + f_signed(f_pct(upperB, close)) + "%）", cMute)
+    f_cell(9, "中心", str.tostring(mid, format.mintick) + "（" + f_signed(f_pct(mid, close)) + "%）", cMute)
+    f_cell(10, "下端", str.tostring(lowerB, format.mintick) + "（" + f_signed(f_pct(lowerB, close)) + "%）", cMute)
+    f_cell(11, "日足MA", "5" + f_dir(ma5Chg3) + " 10" + f_dir(ma10Chg3) + " 20" + f_dir(ma20Chg5) + " 50" + f_dir(ma50Chg10) + " 100" + f_dir(ma100Chg20), cMute)
+    f_cell(12, "日足MA 変化%", str.tostring(ma5Chg3, "#.#") + " / " + str.tostring(ma10Chg3, "#.#") + " / " + str.tostring(ma20Chg5, "#.#") + " / " + str.tostring(ma50Chg10, "#.#") + " / " + str.tostring(ma100Chg20, "#.#"), cMute)
+    f_cell(13, "週足MA", "5" + f_dir(wMa5Chg) + str.tostring(wMa5Chg, "#.#") + " 10" + f_dir(wMa10Chg) + str.tostring(wMa10Chg, "#.#") + " 20" + f_dir(wMa20Chg) + str.tostring(wMa20Chg, "#.#"), weeklyOk ? cOk : cNg)
+    f_cell(14, "5MA乖離 / 5MA上", f_signed(ma5Kairi) + "% / " + str.tostring(barsAboveMa5) + "本（連騰" + str.tostring(closeUpStreak) + "）", cMute)
+    f_cell(15, "出来高", "前日比" + str.tostring(volRatio1, "#.#") + "倍 / 20日比" + str.tostring(volRatio20, "#.#") + "倍" + (volSpike ? " 急増" : ""), volSpike ? cNg : cMute)
+    f_cell(16, "現値", str.tostring(close, format.mintick) + "（" + f_signed(changePct) + "%）", cMute)
+
+// =====================================================
+// JSON 組み立て・送信
+// =====================================================
+snapshotMode = sendMode == "毎日1行（全銘柄の記録）"
+anyFire = cFired or breakEvent or (sendShadow and (aFired or bFired or waitingBuy or waitingSell))
+shouldSend = barstate.isconfirmed and (snapshotMode or anyFire)
+
+// ---- 引け前速報 ----------------------------------------------------------
+// 日足チャートのまま、まだ確定していない今日の足を見て、指定の時刻に1回だけ送る。
+// 引けまでに形が変わることがあるので、受け取る側は「未確定」として扱う。
+// 時刻は「その市場の引けまであと何分か」で決める。こうしておくと東証でも米国市場でも
+// 同じ設定で動く（東証は 15:30、米国は現地16:00 が引け）。
+minsToClose = na(time_close) ? na : (time_close - timenow) / 60000.0
+inPreviewWindow = previewOn and barstate.isrealtime and barstate.islast and not na(minsToClose) and minsToClose <= previewBefore and minsToClose >= previewBefore - previewWidth
+var int previewSentDay = na
+todayKey = year * 10000 + month * 100 + dayofmonth
+isPreview = inPreviewWindow and cFired and (na(previewSentDay) or previewSentDay != todayKey)
+if isPreview
+    previewSentDay := todayKey
+
+if shouldSend or isPreview
+    string dateText = str.format_time(time, "yyyy-MM-dd", "Asia/Tokyo")
+    string sideForId = cFired ? cSide : bFired ? bSide : aFired ? aSide : breakEvent ? (breakUpEvent ? "BREAK_UP" : "BREAK_DOWN") : "SNAP"
+    string signalId = syminfo.ticker + "_" + str.replace_all(dateText, "-", "") + "_" + sideForId + (isPreview ? "_PRE" : "")
+    string j = "{"
+    j += "\"v\":3,"
+    j += "\"pine_version\":" + f_str(PINE_VERSION) + ","
+    j += "\"mode\":" + f_str(isPreview ? "preview" : snapshotMode ? "snapshot" : "signal") + ","
+    j += "\"signal_id\":" + f_str(signalId) + ","
+    j += "\"symbol\":" + f_str(syminfo.ticker) + ","
+    j += "\"name\":" + f_str(syminfo.description) + ","
+    j += "\"exchange\":" + f_str(syminfo.prefix) + ","
+    j += "\"tickerid\":" + f_str(syminfo.tickerid) + ","
+    j += "\"tv_url\":" + f_str("https://www.tradingview.com/chart/?symbol=" + syminfo.tickerid) + ","
+    j += "\"tf\":" + f_str(timeframe.period) + ","
+    j += "\"currency\":" + f_str(syminfo.currency) + ","
+    j += "\"bar_date\":" + f_str(dateText) + ","
+    j += "\"price\":" + f_num(close) + ","
+    j += "\"open\":" + f_num(open) + ","
+    j += "\"high\":" + f_num(high) + ","
+    j += "\"low\":" + f_num(low) + ","
+    j += "\"prev_close\":" + f_num(close[1]) + ","
+    j += "\"change_pct\":" + f_num2(changePct) + ","
+    j += "\"volume\":" + f_num2(volume) + ","
+    j += "\"vol_ratio_1\":" + f_num2(volRatio1) + ","
+    j += "\"vol_ratio_20\":" + f_num2(volRatio20) + ","
+    j += "\"atr\":" + f_num2(atr) + ","
+    // 方式C（＝方式Bの枠）
+    j += "\"channel\":{"
+    j += "\"len\":" + str.tostring(lenUse) + ",\"len_mode\":" + f_str(lengthMode == "固定" ? "fixed" : "auto") + ","
+    j += "\"width_type\":" + f_str(basisB == "σ×倍率" ? "stdev" + str.tostring(sigmaMult, "#.#") : "pct" + str.tostring(pctile, "#")) + ","
+    j += "\"upper\":" + f_num(upperB) + ",\"lower\":" + f_num(lowerB) + ",\"mid\":" + f_num(mid) + ","
+    j += "\"slope\":" + f_num2(slope) + ",\"off\":" + f_num2(offB) + ","
+    j += "\"width_pct\":" + f_num2(widthPct) + ",\"width_atr\":" + f_num2(widthAtr) + ","
+    j += "\"pos_pct\":" + f_num2(posB)
+    j += "},"
+    j += "\"features\":{"
+    j += "\"slope_atr\":" + f_num2(slopeAtr) + ",\"eff_ratio\":" + f_num2(effRatio) + ","
+    j += "\"touch_up\":" + str.tostring(touchUp) + ",\"touch_dn\":" + str.tostring(touchDn) + ","
+    j += "\"stability\":" + f_num2(stability) + ","
+    j += "\"bull_bar\":" + f_bool(bullBar) + ",\"upper_half\":" + f_bool(upperHalf) + ","
+    j += "\"gap_pct\":" + f_num2(gapPct) + ",\"event_bar\":" + f_bool(eventBar) + ",\"vol_spike\":" + f_bool(volSpike) + ",\"gap_big\":" + f_bool(gapByPct or gapByAtr) + ",\"atr_pct\":" + f_num2(atrPct)
+    j += "},"
+    j += "\"base\":{"
+    j += "\"class\":" + f_str(baseClass) + ",\"above_ma100\":" + f_bool(above100) + ","
+    j += "\"ma5\":" + f_num(ma5) + ",\"ma10\":" + f_num(ma10) + ",\"ma20\":" + f_num(ma20) + ",\"ma50\":" + f_num(ma50) + ",\"ma100\":" + f_num(ma100) + ","
+    j += "\"ma20_chg5_pct\":" + f_num2(ma20Chg5) + ",\"ma100_chg20_pct\":" + f_num2(ma100Chg20) + ","
+    j += "\"ma5_chg3_pct\":" + f_num2(ma5Chg3) + ",\"ma10_chg3_pct\":" + f_num2(ma10Chg3) + ",\"ma50_chg10_pct\":" + f_num2(ma50Chg10) + ","
+    j += "\"ma5_kairi_pct\":" + f_num2(ma5Kairi) + ",\"bars_above_ma5\":" + str.tostring(barsAboveMa5) + ",\"close_up_streak\":" + str.tostring(closeUpStreak) + ","
+    j += "\"w_ma20_chg1_pct\":" + f_num2(wMa20Chg) + ","
+    j += "\"w_ma5\":" + f_num(wMa5) + ",\"w_ma10\":" + f_num(wMa10) + ",\"w_ma20\":" + f_num(wMa20) + ","
+    j += "\"w_ma5_chg1_pct\":" + f_num2(wMa5Chg) + ",\"w_ma10_chg1_pct\":" + f_num2(wMa10Chg)
+    j += "},"
+    j += "\"gates\":{"
+    j += "\"l1_flat\":" + f_bool(l1Flat) + ",\"l1_pull\":" + f_bool(l1Pull) + ",\"slope_label\":" + f_str(slopeLabel) + ",\"l1_base\":" + f_bool(baseAllowed) + ","
+    j += "\"l2_width\":" + f_bool(l2Width) + ",\"l2_stab\":" + f_bool(l2Stab) + ",\"l2_touch_buy\":" + f_bool(l2TouchBuy) + ",\"l2_touch_sell\":" + f_bool(l2TouchSell) + ","
+    j += "\"confirm_buy\":" + f_bool(confirmBuyEff) + ",\"confirm_sell\":" + f_bool(confirmSell) + ",\"can_fade\":" + f_bool(canFade) + ","
+    j += "\"fail_reason\":" + f_str(failReason) + ",\"waiting_buy\":" + f_bool(waitingBuy) + ",\"waiting_sell\":" + f_bool(waitingSell)
+    j += "},"
+    j += "\"signal\":{"
+    j += "\"method\":\"C\",\"fired\":" + f_bool(cFired) + ",\"side\":" + f_str(cSide) + ",\"kind\":" + f_str(cKind) + ","
+    j += "\"break_up\":" + f_bool(breakUpEvent) + ",\"break_down\":" + f_bool(breakDownEvent)
+    j += "},"
+    j += "\"shadow\":["
+    j += "{\"method\":\"A\",\"width_type\":\"raff\",\"upper\":" + f_num(upperA) + ",\"lower\":" + f_num(lowerA) + ",\"pos_pct\":" + f_num2(posA) + ",\"fired\":" + f_bool(aFired) + ",\"side\":" + f_str(aSide) + "},"
+    j += "{\"method\":\"B\",\"upper\":" + f_num(upperB) + ",\"lower\":" + f_num(lowerB) + ",\"pos_pct\":" + f_num2(posB) + ",\"fired\":" + f_bool(bFired) + ",\"side\":" + f_str(bSide) + "}"
+    j += "],"
+    // Render が同じ数字を計算し直せるように、いま効いている入力値をそのまま載せる。
+    // ここを送らないと Render 側が自前の既定値で計算してしまい、毎回「食い違い」になる。
+    j += "\"params\":{"
+    j += "\"sigma_mult\":" + f_num2(sigmaMult) + ",\"pctile\":" + f_num2(pctile) + ","
+    j += "\"max_slope_atr\":" + f_num2(maxSlopeAtr) + ",\"max_eff_ratio\":" + f_num2(maxEffRatio) + ",\"flat_thr\":" + f_num2(flatThr) + ","
+    j += "\"touch_zone\":" + f_num2(touchZonePct) + ",\"touch_exit\":" + f_num2(touchExitPct) + ","
+    j += "\"min_width_pct\":" + f_num2(minWidthPct) + ",\"min_width_atr\":" + f_num2(minWidthAtr) + ",\"max_width_atr\":" + f_num2(maxWidthAtr) + ","
+    j += "\"stab_delta\":" + str.tostring(stabDelta) + ",\"min_stability\":" + f_num2(minStability)
+    j += "},"
+    j += "\"evidence\":{"
+    j += "\"round_up\":" + f_num(roundUp) + ",\"round_down\":" + f_num(roundDown) + ","
+    j += "\"body_high_20\":" + f_num(bodyHigh20) + ",\"body_high_40\":" + f_num(bodyHigh40) + ",\"body_high_60\":" + f_num(bodyHigh60) + ","
+    j += "\"body_low_20\":" + f_num(bodyLow20) + ",\"body_low_40\":" + f_num(bodyLow40) + ",\"body_low_60\":" + f_num(bodyLow60) + ","
+    j += "\"volzone_1_20\":{\"low\":" + f_num(vz1Low) + ",\"high\":" + f_num(vz1High) + ",\"ratio\":" + f_num2(vz1Ratio) + "},"
+    j += "\"volzone_21_40\":{\"low\":" + f_num(vz2Low) + ",\"high\":" + f_num(vz2High) + ",\"ratio\":" + f_num2(vz2Ratio) + "},"
+    j += "\"volzone_41_60\":{\"low\":" + f_num(vz3Low) + ",\"high\":" + f_num(vz3High) + ",\"ratio\":" + f_num2(vz3Ratio) + "}"
+    j += "}"
+    j += "}"
+    // alert() の freq は定数しか受け取れない（三項演算子だと series になって通らない）。
+    // 速報は足の途中で1回、確報は足の確定で1回。2本に分けて書く。
+    if isPreview
+        alert(j, alert.freq_once_per_bar)
+    else
+        alert(j, alert.freq_once_per_bar_close)
+
+// =====================================================
+// 一括アラート用の出口（v7.5 追加）
+// -----------------------------------------------------
+// ねらい：1銘柄ずつアラートを張らずに、ウォッチリスト1本でまかなう。
+//
+// 条件欄で選べるものを、上から順に試す：
+//   ① 「alert() 関数の呼び出しすべて」……これが選べれば最善。上の alert() がそのまま動き、
+//      文字（銘柄名・分類・見送り理由）まで全部入った JSON が飛ぶ。メッセージ欄は空でよい。
+//   ② 「レンジ下端の買い（一括用）」「レンジ上端の売り（一括用）」……alertcondition。
+//      メッセージ欄に下のテンプレートが自動で入る。数字だけの軽い JSON で、
+//      足りない項目は Render が Yahoo の日足から作り直して埋める。
+//   ③ 「wl_sig」が 0.5 を上抜け ……線そのものを条件にする最後の手。
+//      メッセージ欄は空なので、②のテンプレートを手で貼る。
+//
+// トリガーは「バーの終値ごとに1回」。②③では有効期限を「無期限」に。
+//
+// 小数の丸め対策：位置％や安定性のような小さい数は、そのまま送ると株価の桁数に
+// 引きずられて丸められることがある。100倍・10倍して整数に近づけて送り、Render が戻す。
+// =====================================================
+
+int wlSide  = cFired ? (cSide == "LONG" ? 1 : 2) : 0
+int wlKind  = cKind == "entry" ? 1 : cKind == "deep" ? 2 : cKind == "spring" ? 3 : cKind == "pullback" ? 4 : cKind == "outside" ? 5 : 0
+int wlClass = baseClass == "uptrend_pause" ? 1 : baseClass == "bottoming" ? 2 : baseClass == "directionless" ? 3 : 4
+
+plot(wlSide,         "wl_sig",   display=display.data_window)
+plot(wlKind,         "wl_kind",  display=display.data_window)
+plot(wlClass,        "wl_class", display=display.data_window)
+plot(lenUse,         "wl_len",   display=display.data_window)
+plot(upperB,         "wl_upper", display=display.data_window)
+plot(lowerB,         "wl_lower", display=display.data_window)
+plot(mid,            "wl_mid",   display=display.data_window)
+plot(atr,            "wl_atr",   display=display.data_window)
+plot(posB,           "wl_pos",   display=display.data_window)
+plot(slopeAtr * 100, "wl_slope", display=display.data_window)
+plot(effRatio * 100, "wl_eff",   display=display.data_window)
+plot(touchUp,        "wl_tup",   display=display.data_window)
+plot(touchDn,        "wl_tdn",   display=display.data_window)
+plot(stability * 100,"wl_stab",  display=display.data_window)
+plot(widthPct * 10,  "wl_wpct",  display=display.data_window)
+plot(widthAtr * 10,  "wl_watr",  display=display.data_window)
+plot(breakUpEvent ? 1 : breakDownEvent ? 2 : 0, "wl_brk", display=display.data_window)
+
+alertcondition(cFired and cSide == "LONG", "レンジ下端の買い（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+
+// 引け前速報を一括で張るとき（アラートのトリガーは「バーごとに1回」にする）
+alertcondition(isPreview and cSide == "LONG", "レンジ下端の買い・引け前速報（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"preview","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+
+alertcondition(cFired and cSide == "SHORT", "レンジ上端の売り（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"SHORT","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+
+// 崩れ（上抜け・下抜け）も一括用に出す。①を使うときは alert() が拾うので不要だが、
+// ②③で張ったときに崩れの記録が落ちないように、同じ形で1本用意しておく。
+alertcondition(breakUpEvent or breakDownEvent, "レンジ崩れ（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"BREAK","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"brk":{{plot("wl_brk")}},"kind":0,"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
