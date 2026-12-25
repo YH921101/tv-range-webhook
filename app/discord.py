@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
 from . import config
 
 _LOCK = asyncio.Lock()
+_WEBHOOK_GUILDS: Dict[str, str] = {}
 
 
 async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> Optional[httpx.Response]:
@@ -18,7 +20,7 @@ async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, 
         try:
             resp = await client.request(method, url, **kwargs)
         except httpx.HTTPError as exc:
-            print("discord request error: " + str(exc))
+            print("discord request error: " + type(exc).__name__)
             await asyncio.sleep(config.DISCORD_BASE_DELAY_SECONDS * (2 ** attempt))
             continue
         last = resp
@@ -68,6 +70,29 @@ def truncate_thread_name(name: str, max_len: int = 100) -> str:
     return name if len(name) <= max_len else name[: max_len - 1] + "…"
 
 
+async def _webhook_guild(client: httpx.AsyncClient, webhook_url: str) -> Optional[str]:
+    """Execute Webhook messages often omit guild_id; read webhook metadata once."""
+    parsed = urlsplit(webhook_url)
+    if parsed.scheme != "https" or parsed.hostname not in ("discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"):
+        return None
+    parts = parsed.path.rstrip("/").split("/")
+    if len(parts) < 5 or not parts[-2].isdigit():
+        return None
+    webhook_id = parts[-2]
+    if webhook_id in _WEBHOOK_GUILDS:
+        return _WEBHOOK_GUILDS[webhook_id]
+    response = await _request_with_retry(client, "GET", webhook_url)
+    if response is not None and response.status_code == 200:
+        try:
+            guild = str(response.json().get("guild_id") or "")
+        except ValueError:
+            return None
+        if guild.isdigit():
+            _WEBHOOK_GUILDS[webhook_id] = guild
+            return guild
+    return None
+
+
 async def post(webhook_url: str, message: str, thread_name: Optional[str] = None,
                attachment: Optional[Dict[str, Any]] = None, *, checkpoint: Optional[Dict[str, Any]] = None,
                on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None) -> Optional[str]:
@@ -103,6 +128,10 @@ async def post(webhook_url: str, message: str, thread_name: Optional[str] = None
                 if not url_out:
                     try:
                         j = resp.json()
+                        if not j.get("guild_id"):
+                            guild = await _webhook_guild(client, webhook_url)
+                            if guild:
+                                j["guild_id"] = guild
                         url_out = _message_url(j)
                         if thread_name and not thread_id:
                             thread_id = str(j.get("channel_id") or "") or None

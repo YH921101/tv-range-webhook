@@ -37,7 +37,7 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-APP_VERSION = "range-v1.1"
+APP_VERSION = "range-v1.1.1"
 
 # ---- Pine との握手 ----
 # JSON の「構造」が合っているかは EXPECTED_PAYLOAD_V で見る。これが本当の互換性チェックで、
