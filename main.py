@@ -217,6 +217,7 @@ routes = [
     Route("/summary/morning", _summary_route(summaries.morning)),
     Route("/summary/monthly", _summary_route(summaries.monthly)),
     Route("/ops/receive-check", receive_check),
+    Route("/ops/retry-deliveries", _summary_route(pipeline.retry_deliveries)),
     Route("/ops/discord-test", discord_test),
     Route("/stock-master/status", stock_master_status),
 ]

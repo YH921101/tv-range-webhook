@@ -1,4 +1,7 @@
 name: track (16:30 JST)
+concurrency:
+  group: range-tracking
+  cancel-in-progress: false
 on:
   schedule:
     - cron: "30 7 * * 1-5"
@@ -16,4 +19,6 @@ jobs:
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          DISCORD_WEBHOOK_URL_REALTIME: ${{ secrets.DISCORD_WEBHOOK_URL_REALTIME }}
+          DISCORD_WEBHOOK_URL_EXIT: ${{ secrets.DISCORD_WEBHOOK_URL_EXIT }}
         run: python -m jobs.track

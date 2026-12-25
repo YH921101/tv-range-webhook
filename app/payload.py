@@ -89,6 +89,7 @@ def flatten(payload: Dict[str, Any], received_at: str) -> Dict[str, Any]:
     vz3 = ev.get("volzone_41_60") or {}
 
     row: Dict[str, Any] = {
+        "_verification_complete": payload.get("src") != "wl" or bool(payload.get("verification_complete")),
         # Pine がいま使っている入力値。再計算を同じ設定で回すためのもの。
         # DB の列ではないので保存はされない（payload_json には元のまま残る）。
         "_params": {k: v for k, v in ((k2, to_float(pr.get(k2))) for k2 in (
@@ -271,14 +272,24 @@ def expand_watchlist(payload: Dict[str, Any]) -> Dict[str, Any]:
     base_class = _WL_CLASS.get(to_int(wl.get("class")) or 0, "")
     kind = _WL_KIND.get(to_int(wl.get("kind")) or 0, "entry")
     open_ = to_float(payload.get("open"))
+    width_code = to_float(wl.get("width_code"))
+    width_type = ("stdev%g" % (width_code / 100.0) if width_code > 0 else "pct%g" % -width_code) if width_code else ""
+    known_params = to_int(wl.get("params_default")) == 1
+    params = {"max_slope_atr": 0.10, "max_eff_ratio": 0.35, "flat_thr": -0.5,
+              "touch_zone": 15.0, "touch_exit": 35.0, "min_width_pct": 0.0,
+              "min_width_atr": 2.75, "max_width_atr": 15.0, "stab_delta": 5,
+              "min_stability": 0.65} if known_params else {}
 
     return {
         "v": to_int(payload.get("v")) or config.EXPECTED_PAYLOAD_V,
         "src": "wl",
+        "verification_complete": bool(known_params and width_type),
+        "params": params,
         "pine_version": s(payload.get("pine_version")),
         "mode": s(payload.get("mode")) or "signal",
         "signal_id": "%s_%s_%s" % (symbol, date_text.replace("-", ""),
-                                   ("BREAK_UP" if brk == 1 else "BREAK_DOWN") if is_break else side),
+                                   ("BREAK_UP" if brk == 1 else "BREAK_DOWN") if is_break else side)
+                     + ("_PRE" if s(payload.get("mode")) == "preview" else ""),
         "symbol": symbol,
         "name": None,
         "exchange": None,
@@ -298,8 +309,8 @@ def expand_watchlist(payload: Dict[str, Any]) -> Dict[str, Any]:
         "vol_ratio_20": None,
         "atr": to_float(wl.get("atr")),
         "channel": {
-            "len": to_int(wl.get("len")), "len_mode": "", "width_type": "",
-            "upper": upper, "lower": lower, "mid": mid, "slope": None, "off": None,
+            "len": to_int(wl.get("len")), "len_mode": "", "width_type": width_type,
+            "upper": upper, "lower": lower, "mid": mid, "slope": _wl_scaled(wl.get("ch_slope_x10000"), 10000.0), "off": None,
             "width_pct": width_pct, "width_atr": width_atr, "pos_pct": pos,
         },
         "features": {

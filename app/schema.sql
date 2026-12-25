@@ -9,6 +9,17 @@
 
 PRAGMA journal_mode = WAL;
 
+CREATE TABLE IF NOT EXISTS delivery_progress (
+    event_key TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    thread_name TEXT,
+    thread_id TEXT,
+    next_chunk INTEGER NOT NULL DEFAULT 0,
+    message_url TEXT,
+    completed INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 -- -----------------------------------------------------
 -- 1. 発生時の記録
 -- -----------------------------------------------------
@@ -113,8 +124,8 @@ CREATE TABLE IF NOT EXISTS signals (
 
     -- 配信
     quality_grade    TEXT,
-    confidence       TEXT,                       -- 強 / 中 / 弱（買う側の端の確かさ。加点のみ）
-    confidence_score REAL,                       -- その合計点（0〜18目安）
+    confidence       TEXT,                       -- 強 / 中 / 弱 / 未取得（価格の重なりのみ）
+    confidence_score REAL,                       -- 系統別上限を適用した価格の重なり。未取得はnull
     confidence_detail TEXT,                      -- 内訳の文章
     levels_json      TEXT,                       -- 枠の中の節目（参考情報。判定には使わない）
     delivered        TEXT NOT NULL DEFAULT 'none', -- none / realtime / digest / both
@@ -141,6 +152,7 @@ CREATE TABLE IF NOT EXISTS tracking (
     signal_id        TEXT PRIMARY KEY REFERENCES signals(signal_id),
     entry_price      REAL NOT NULL,              -- 発生日の終値（第1段階）。翌日寄りに変える案あり
     side             TEXT NOT NULL,
+    return_basis     TEXT NOT NULL DEFAULT 'entry_price', -- 損益率は売建/買建価格が分母
     target_mid       REAL,
     target_upper     REAL,
     stop_lower       REAL,
@@ -152,7 +164,7 @@ CREATE TABLE IF NOT EXISTS tracking (
 
     hit_mid_day      INTEGER,                    -- 中心に何日で到達したか（null=未到達）
     hit_target_day   INTEGER,                    -- 反対側の端に何日で到達したか
-    broke_stop_day   INTEGER,                    -- 下端割れ（陰線2本連続）が何日目に起きたか
+    broke_stop_day   INTEGER,                    -- 通知日の固定した端の外で終値がSTOP_BARS本続いた日
     first_event      TEXT,                       -- target / mid / stop / none  最初に起きた事象
     outcome          TEXT,                       -- win / loss / flat / open
 

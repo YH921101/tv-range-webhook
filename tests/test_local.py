@@ -10,10 +10,15 @@ import math
 import os
 import random
 import sys
+import tempfile
 from datetime import date, timedelta
 
+_temp_dir = tempfile.TemporaryDirectory(prefix="tv-range-local-")
+_test_db = os.path.join(_temp_dir.name, "test_signals.db")
+_test_chart = os.path.join(_temp_dir.name, "test_chart.png")
+
 os.environ["TURSO_DATABASE_URL"] = ""
-os.environ["SQLITE_PATH"] = "/tmp/test_signals.db"
+os.environ["SQLITE_PATH"] = _test_db
 os.environ["DISCORD_WEBHOOK_URL_REALTIME"] = ""
 os.environ["DISCORD_WEBHOOK_URL_DIGEST"] = ""
 os.environ["DISCORD_WEBHOOK_URL_ERROR"] = ""
@@ -21,7 +26,7 @@ os.environ["OPENAI_API_KEY"] = ""
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import chart, db as dbmod, indicators, payload as pl, pipeline, summaries, yahoo  # noqa: E402
+from app import chart, config, db as dbmod, indicators, payload as pl, pipeline, summaries, yahoo  # noqa: E402
 from app.indicators import Bar  # noqa: E402
 from jobs.track import compute_tracking  # noqa: E402
 
@@ -99,8 +104,8 @@ def build_payload(bars: list, length: int = 30) -> dict:
 
 
 async def main() -> None:
-    if os.path.exists("/tmp/test_signals.db"):
-        os.remove("/tmp/test_signals.db")
+    if os.path.exists(_test_db):
+        os.remove(_test_db)
     db = dbmod.get_db()
     await db.init_schema(dbmod.schema_sql())
 
@@ -118,6 +123,13 @@ async def main() -> None:
     print("payload class=%s pos=%.1f touches=%s/%s stab=%s fired=%s" % (
         payload["base"]["class"], payload["channel"]["pos_pct"], payload["features"]["touch_up"], payload["features"]["touch_dn"],
         payload["features"]["stability"], payload["signal"]["fired"]))
+
+    # External sending is mocked as successful; failure paths have dedicated tests.
+    async def fake_post(*args, **kwargs):
+        return "https://discord.com/channels/1/2/3"
+    pipeline.discord.post = fake_post
+    config.DISCORD_WEBHOOK_URL_REALTIME = "https://example.invalid/realtime"
+    config.DISCORD_WEBHOOK_URL_DIGEST = "https://example.invalid/digest"
 
     # Yahoo を差し替え
     async def fake_fetch(symbol, exchange="", tickerid="", rng=""):
@@ -172,7 +184,7 @@ async def main() -> None:
 
     # 画像
     png = chart.render_png(dict(row), fired_bars)
-    with open("/tmp/test_chart.png", "wb") as f:
+    with open(_test_chart, "wb") as f:
         f.write(png)
     print("chart bytes:", len(png))
 

@@ -1,0 +1,10 @@
+name: retry unfinished realtime deliveries
+on:
+  schedule:
+    - cron: "*/10 0-8 * * 1-5"
+  workflow_dispatch:
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl --fail-with-body -sS --max-time 300 "${{ secrets.RENDER_URL }}/ops/retry-deliveries?secret=${{ secrets.SUMMARY_SECRET }}"

@@ -3,6 +3,7 @@ on:
   schedule:
     - cron: "45 6 * * 1-5"
     - cron: "50 6 * * 1-5"
+    - cron: "*/10 7-8 * * 1-5"
   workflow_dispatch:
 jobs:
   run:
@@ -12,5 +13,5 @@ jobs:
         if: github.event.schedule == '45 6 * * 1-5' || github.event_name == 'workflow_dispatch'
         run: curl -sS --max-time 120 "${{ secrets.RENDER_URL }}/ops/receive-check?secret=${{ secrets.SUMMARY_SECRET }}&expected=${{ vars.EXPECTED_DAILY_RECEIVES || 0 }}"
       - name: close digest
-        if: github.event.schedule == '50 6 * * 1-5' || github.event_name == 'workflow_dispatch'
-        run: curl -sS --max-time 300 "${{ secrets.RENDER_URL }}/summary/close-digest?secret=${{ secrets.SUMMARY_SECRET }}"
+        if: github.event.schedule != '45 6 * * 1-5' || github.event_name == 'workflow_dispatch'
+        run: curl --fail-with-body -sS --max-time 300 "${{ secrets.RENDER_URL }}/summary/close-digest?secret=${{ secrets.SUMMARY_SECRET }}"

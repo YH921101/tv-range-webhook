@@ -19,14 +19,9 @@ from typing import Any, Dict, List, Optional
 
 from . import evidence
 
-GROUP_PCT = 3.0          # この幅に収まる候補はひとつの帯にまとめる（現在値に対する％）
-ZONE_MAX_PCT = 3.0       # 帯の幅の上限
-ZONE_MIN_PCT = 0.6       # 点だけの帯にも、見やすさのため最小の幅を持たせる
 IN_PER_SIDE = 3          # 枠の中、上と下それぞれ何本まで出すか
-OUT_PER_SIDE = 2         # 枠の外、抜けた先と割れた先それぞれ何本まで
+OUT_PER_SIDE = 3         # 近接判定を狭めても、従来の下方の目印を残す
 OUT_RANGE_PCT = 20.0     # 枠の外は現在値からこの％までを見る（遠すぎるものは役に立たない）
-EDGE_SKIP_PCT = 1.5      # 端からこの％以内に重なる節目は「端の根拠」なので出さない
-EDGE_SKIP_ATR = 0.4      # 同上を1日の値幅で見たときの倍率。大きいほうを採る
 
 # 表示の並び順と見出し
 ZONE_ORDER = ["in_up", "in_down", "out_up", "out_down"]
@@ -43,15 +38,15 @@ def build(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not price or price <= 0 or upper is None or lower is None or upper <= lower:
         return []
 
-    atr = evidence._f(row.get("atr")) or 0.0
-    edge_band = max(price * EDGE_SKIP_PCT / 100.0, atr * EDGE_SKIP_ATR)
+    edge_band = evidence.near_band(row)
+    up, down = evidence.edge_candidates(row)
+    edge_labels = {candidate["label"] for candidate in up + down}
 
     buckets: Dict[str, List[Dict[str, Any]]] = {k: [] for k in ZONE_ORDER}
-    for lo, hi, mid, label, score in evidence._cands(row):
+    for candidate in evidence.candidates(row):
+        lo, hi, mid, label = (candidate[k] for k in ("low", "high", "mid", "label"))
         # 端そのものに重なるものは「端の根拠」として既に出ている
-        if abs(mid - lower) <= edge_band or abs(mid - upper) <= edge_band:
-            continue
-        if lo - edge_band <= lower <= hi + edge_band or lo - edge_band <= upper <= hi + edge_band:
+        if label in edge_labels:
             continue
         # 現在値ちょうどのものは上下どちらとも言えないので落とす
         if lo <= price <= hi:
@@ -62,13 +57,13 @@ def build(row: Dict[str, Any]) -> List[Dict[str, Any]]:
             key = "out_up"
         else:
             key = "in_up" if mid > price else "in_down"
-        buckets[key].append({"low": lo, "high": hi, "mid": mid, "label": label, "score": score})
+        buckets[key].append(candidate)
 
     out: List[Dict[str, Any]] = []
     for key in ZONE_ORDER:
         is_up = key in ("in_up", "out_up")
         limit = IN_PER_SIDE if key.startswith("in_") else OUT_PER_SIDE
-        zones = _group(buckets[key], price)
+        zones = _group(buckets[key], edge_band * 2)
         for z in zones:
             z["zone"] = key
             z["side"] = "up" if is_up else "down"
@@ -81,32 +76,28 @@ def build(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def _group(cands: List[Dict[str, Any]], price: float) -> List[Dict[str, Any]]:
+def _group(cands: List[Dict[str, Any]], max_width: float) -> List[Dict[str, Any]]:
     if not cands:
         return []
-    width = price * GROUP_PCT / 100.0
-    max_width = price * ZONE_MAX_PCT / 100.0
-    min_width = price * ZONE_MIN_PCT / 100.0
-
     groups: List[Dict[str, Any]] = []
     for c in sorted(cands, key=lambda x: x["mid"]):
         if groups:
             g = groups[-1]
             merged_lo, merged_hi = min(g["low"], c["low"]), max(g["high"], c["high"])
-            if c["low"] <= g["high"] + width and merged_hi - merged_lo <= max_width:
+            if merged_hi - merged_lo <= max_width:
                 g["low"], g["high"] = merged_lo, merged_hi
-                g["score"] += c["score"]
                 if c["label"] not in g["labels"]:
                     g["labels"].append(c["label"])
+                    g["sources"].append(c)
                 continue
-        groups.append({"low": c["low"], "high": c["high"], "score": c["score"], "labels": [c["label"]]})
+        groups.append({"low": c["low"], "high": c["high"], "labels": [c["label"]], "sources": [c]})
 
     for g in groups:
-        if g["high"] - g["low"] < min_width:
-            center = (g["low"] + g["high"]) / 2.0
-            g["low"], g["high"] = center - min_width / 2.0, center + min_width / 2.0
+        # Point sources stay points; display padding must not invent price ranges.
+        g["score"] = evidence.confluence_score(g["sources"])
         g["label_text"] = "＋".join(g["labels"])
         g["match_count"] = len(g["labels"])
+        g["family_count"] = len({c["family"] for c in g["sources"]})
         g["strength"] = evidence.strength_label(g["score"])
     return groups
 

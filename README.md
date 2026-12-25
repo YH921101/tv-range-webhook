@@ -49,11 +49,11 @@ tests/test_local.py     ローカルで一通り動かす確認
 | DISCORD_WEBHOOK_URL_ERROR | 検証エラー・受信欠損（通常チャンネル） |
 | OPENAI_API_KEY / OPENAI_MODEL | AI コメント。まとめ配信の上位 `AI_TOP_N` 件だけに付く。空なら定型文 |
 | SUMMARY_SECRET | まとめ配信・CSV・受信照合の呼び出しに必要 |
-| REALTIME_GRADES / REALTIME_CLASSES | 即時に流す品質（既定 A）と土台（既定 上昇中・底値圏・下落中） |
+| REALTIME_GRADES / REALTIME_CLASSES | 即時に流す枠品質（既定 A,B）と土台（既定 全4分類）。価格の重なりは発火条件に使わない |
 | GRADE_A_MIN_TOUCH_TOTAL / GRADE_A_MIN_STABILITY | 品質 A の条件（既定 反応点合計 4、安定性 0.8） |
-| NOTIFY_COOLDOWN_DAYS | 同一銘柄・同一方向の再通知間隔（既定 7日。位置％が 40〜60％ に戻れば解除） |
+| NOTIFY_COOLDOWN_DAYS | 同一銘柄・同一方向の再通知間隔（既定 1暦日。位置％が 40〜60％ に戻れば解除） |
 | STOCK_MASTER_CSV_URL | `symbol,name,market,sector` の CSV（任意） |
-| CHART_FONT_PATH | 日本語フォントのパス（任意。無ければ画像の文字は英数字のみ） |
+| CHART_FONT_PATH | 日本語フォントのパス。未指定時は同梱のM PLUS 1pを使用 |
 | VERIFY_ENABLED / CHART_IMAGE_ENABLED | 再検証と画像の on/off |
 | LEVELS_ENABLED | 枠の中の節目を Discord に出すか。既定 true |
 | AI_WITH_LEVELS | 枠の中の節目を AI にも渡すか。既定 false（まず Discord だけに出して様子を見る） |
@@ -103,3 +103,7 @@ uvicorn main:app --reload         # http://127.0.0.1:8000/
 - Yahoo が取れない日は画像と再検証を省略し、通知は止めない
 - 同じ `signal_id` が二度来ても一行のまま。配信状態や追跡は上書きされない
 - CSV: `/export/signals.csv?secret=...`（追跡の結果も横に付く）
+
+## 2026-12-25 Review Fixes
+
+See [FIX_NOTES.md](FIX_NOTES.md) for notification recovery, Pine v7.18, required GitHub Secrets, database initialization, and verification details. Recreate TradingView alerts after updating the script. The tracking job now needs `DISCORD_WEBHOOK_URL_REALTIME` in GitHub Actions Secrets.

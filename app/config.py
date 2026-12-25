@@ -37,7 +37,7 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-APP_VERSION = "range-v1.0"
+APP_VERSION = "range-v1.1"
 
 # ---- Pine との握手 ----
 # JSON の「構造」が合っているかは EXPECTED_PAYLOAD_V で見る。これが本当の互換性チェックで、
@@ -105,7 +105,8 @@ RESET_POS_HIGH = _float("RESET_POS_HIGH", 60.0)
 # ---- チャート画像 ----
 CHART_IMAGE_ENABLED = _bool("CHART_IMAGE_ENABLED", True)
 CHART_BARS = _int("CHART_BARS", 120)
-CHART_FONT_PATH = _str("CHART_FONT_PATH", "")   # 日本語フォント（.ttf/.otf）を置けば日本語ラベルになる
+CHART_FOCUS_BARS = _int("CHART_FOCUS_BARS", 60)  # 直近レンジの拡大表示。本数はCHART_BARS以内。
+CHART_FONT_PATH = _str("CHART_FONT_PATH", os.path.join(os.path.dirname(__file__), "assets", "fonts", "MPLUS1p-Regular.ttf"))
 CHART_DATA_SOURCE = _str("CHART_DATA_SOURCE", "yahoo")
 YAHOO_RANGE = _str("YAHOO_RANGE", "1y")
 

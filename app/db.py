@@ -56,6 +56,34 @@ class Database:
             if s.upper().startswith("PRAGMA") and self.kind == "turso":
                 continue
             await self.execute(s)
+        await self._migrate_return_basis()
+
+    async def _migrate_return_basis(self) -> None:
+        """One-time, retry-safe correction of stored inverse short returns."""
+        columns = {r["name"] for r in await self.execute("PRAGMA table_info(tracking)")}
+        if "return_basis" not in columns:
+            try:
+                # Existing rows, and any old writer during rollout, retain a
+                # legacy marker. New writers explicitly use entry_price.
+                await self.execute("ALTER TABLE tracking ADD COLUMN return_basis TEXT NOT NULL DEFAULT 'legacy_inverse'")
+            except Exception:
+                columns = {r["name"] for r in await self.execute("PRAGMA table_info(tracking)")}
+                if "return_basis" not in columns:
+                    raise
+        updates = []
+        for day in (1, 3, 5, 10, 20):
+            updates.append("d%d_ret_pct = CASE WHEN d%d_close IS NOT NULL AND entry_price > 0 "
+                           "THEN (1.0 - d%d_close / entry_price) * 100.0 ELSE NULL END" % (day, day, day))
+        for column in ("max_up_pct_20", "max_dn_pct_20"):
+            # x = (entry/price - 1)*100 -> (1 - price/entry)*100.
+            # This transform is monotone, so stored extrema stay extrema.
+            updates.append("%s = CASE WHEN %s > -100.0 THEN 100.0 * %s / (100.0 + %s) ELSE NULL END" %
+                           (column, column, column, column))
+        # Values and marker change in the same UPDATE, making retries harmless.
+        await self.execute("UPDATE tracking SET %s, return_basis = 'entry_price' "
+                           "WHERE return_basis = 'legacy_inverse' AND UPPER(side) = 'SHORT'" % ", ".join(updates))
+        await self.execute("UPDATE tracking SET return_basis = 'entry_price' "
+                           "WHERE return_basis = 'legacy_inverse' AND UPPER(side) != 'SHORT'")
 
     async def close(self) -> None:
         if self._client:

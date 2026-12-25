@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence
 
 from .indicators import Bar
+from . import observations
 
 # しきい値（注意点を出すかどうかだけに使う。発火には影響しない）
 GAP_PCT = 10.0          # 前日終値→当日始値
@@ -40,26 +41,12 @@ def recompute_context(bars: Sequence[Bar]) -> Dict[str, Any]:
 
     一括アラート（軽い JSON）ではこれらが送られてこないので、ここで埋める。
     """
-    out: Dict[str, Any] = {}
-    if not bars or len(bars) < 2:
-        return out
-    last, prev = bars[-1], bars[-2]
-    if prev.close:
-        out["gap_pct"] = abs(last.open - prev.close) / prev.close * 100.0
-        out["change_pct"] = (last.close / prev.close - 1) * 100.0
-    if prev.volume:
-        out["vol_ratio_1"] = last.volume / prev.volume
-    tail = [b.volume for b in bars[-21:-1] if b.volume]
-    if tail:
-        avg = sum(tail) / len(tail)
-        if avg > 0:
-            out["vol_ratio_20"] = last.volume / avg
-    return out
+    return observations.context(bars)
 
 
 def build(row: Dict[str, Any], bars: Optional[Sequence[Bar]] = None) -> List[str]:
     """注意点の一覧。空なら特筆なし。"""
-    ctx = recompute_context(bars or [])
+    ctx = observations.context(bars or [], row)
     notes: List[str] = []
 
     # --- ギャップ（乖離の大きさ） ---
@@ -76,8 +63,12 @@ def build(row: Dict[str, Any], bars: Optional[Sequence[Bar]] = None) -> List[str
             notes.append("前日終値から %s%% 離れて始まった%s" % (_r(gap), tail))
 
     # --- 出来高 ---
-    v20 = _f(row.get("vol_ratio_20")) or _f(ctx.get("vol_ratio_20"))
-    v1 = _f(row.get("vol_ratio_1")) or _f(ctx.get("vol_ratio_1"))
+    v20 = _f(row.get("vol_ratio_20"))
+    v1 = _f(row.get("vol_ratio_1"))
+    if v20 is None:
+        v20 = _f(ctx.get("vol_ratio_20"))
+    if v1 is None:
+        v1 = _f(ctx.get("vol_ratio_1"))
     if v20 is not None:
         if v20 >= VOL_SPIKE_20:
             notes.append("出来高が20日平均の %s倍" % _r(v20))
@@ -103,7 +94,8 @@ def build(row: Dict[str, Any], bars: Optional[Sequence[Bar]] = None) -> List[str
             notes.append("枠の幅が %s ATR（狭い部類）" % _r(w))
     stab = _f(row.get("stability"))
     if stab is not None and stab < 0.7:
-        notes.append("枠の安定度 %s（0.6が下限）" % _r(stab, 2))
+        minimum = (row.get("_params") or {}).get("min_stability", 0.65)
+        notes.append("期間変更への頑健性 %s（設定下限 %s）" % (_r(stab, 2), _r(minimum, 2)))
 
     # --- 土台 ---
     if (row.get("base_class") or "") == "downtrend":

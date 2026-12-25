@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import config, discord, formatting, yahoo  # noqa: E402
+from app import config, delivery, discord, formatting, yahoo  # noqa: E402
 from app.db import Database, get_db, schema_sql  # noqa: E402
 from app.indicators import Bar  # noqa: E402
 
@@ -25,18 +25,25 @@ HORIZON = 20
 STOP_BARS = int(os.getenv("STOP_BARS", "3"))   # 枠の外で何本続けて引けたら撤退とみなすか（Pine の崩れと同じ本数）
 
 
+def return_pct(side: str, entry: float, price: float) -> float:
+    """Long and short returns use the entry price as their common denominator."""
+    if entry <= 0:
+        raise ValueError("entry price must be positive")
+    direction = -1 if side.upper() == "SHORT" else 1
+    return direction * (price / entry - 1.0) * 100.0
+
+
 def compute_tracking(side: str, entry: float, target_mid: Optional[float], target: Optional[float], stop: Optional[float], post: List[Bar]) -> Dict[str, Any]:
     """発生日より後の足 post（古い→新しい）から追跡の数字を作る。純粋関数（テスト用）。"""
     out: Dict[str, Any] = {}
-    long = side != "SHORT"
-    fav = lambda b: (b.high / entry - 1.0) * 100.0 if long else (entry / b.low - 1.0) * 100.0  # noqa: E731
-    adv = lambda b: (b.low / entry - 1.0) * 100.0 if long else (entry / b.high - 1.0) * 100.0  # noqa: E731
-    ret = lambda c: (c / entry - 1.0) * 100.0 if long else (entry / c - 1.0) * 100.0  # noqa: E731
+    long = side.upper() != "SHORT"
+    fav = lambda b: return_pct(side, entry, b.high if long else b.low)  # noqa: E731
+    adv = lambda b: return_pct(side, entry, b.low if long else b.high)  # noqa: E731
     window = post[:HORIZON]
     for n in (1, 3, 5, 10, 20):
         if len(post) >= n:
             out["d%d_close" % n] = post[n - 1].close
-            out["d%d_ret_pct" % n] = ret(post[n - 1].close)
+            out["d%d_ret_pct" % n] = return_pct(side, entry, post[n - 1].close)
     if window:
         out["max_up_pct_20"] = max(fav(b) for b in window)
         out["max_dn_pct_20"] = min(adv(b) for b in window)
@@ -66,7 +73,7 @@ def compute_tracking(side: str, entry: float, target_mid: Optional[float], targe
     order = {"stop": 0, "target": 1, "mid": 2}
     events.sort(key=lambda e: (e[0], order[e[1]]))
     out["first_event"] = events[0][1] if events else ("none" if len(window) >= HORIZON else None)
-    if hit_target is not None and (broke is None or hit_target <= broke):
+    if hit_target is not None and (broke is None or hit_target < broke):
         out["outcome"] = "win"
     elif broke is not None:
         out["outcome"] = "loss"
@@ -85,8 +92,12 @@ async def run(limit: int = 500) -> Dict[str, Any]:
     await db.init_schema(schema_sql())
     rows = await db.execute(
         "SELECT t.signal_id, t.side, t.entry_price, t.target_mid, t.target_upper, t.stop_lower, t.notified_exits, "
-        "s.symbol, s.name, s.exchange, s.tickerid, s.bar_date, s.delivered, s.discord_thread_url "
-        "FROM tracking t JOIN signals s ON s.signal_id = t.signal_id WHERE t.status = 'open' ORDER BY s.bar_date LIMIT ?", [limit])
+        "s.symbol, s.name, s.currency, s.exchange, s.tickerid, s.bar_date, s.delivered, s.discord_thread_url "
+        "FROM tracking t JOIN signals s ON s.signal_id = t.signal_id WHERE t.status = 'open' OR "
+        "(s.delivered IN ('realtime','both') AND s.discord_thread_url IS NOT NULL AND "
+        "((t.hit_mid_day IS NOT NULL AND instr(COALESCE(t.notified_exits,''),'mid') = 0) OR "
+        "(t.hit_target_day IS NOT NULL AND instr(COALESCE(t.notified_exits,''),'target') = 0) OR "
+        "(t.broke_stop_day IS NOT NULL AND instr(COALESCE(t.notified_exits,''),'stop') = 0))) ORDER BY s.bar_date LIMIT ?", [limit])
     updated = done = failed = exits = 0
     cache: Dict[str, Optional[List[Bar]]] = {}
     for r in rows:
@@ -104,7 +115,7 @@ async def run(limit: int = 500) -> Dict[str, Any]:
         res = compute_tracking(r["side"], float(r["entry_price"]), r.get("target_mid"), r.get("target_upper"), r.get("stop_lower"), post)
         cols = ["d1_close", "d3_close", "d5_close", "d10_close", "d20_close", "d1_ret_pct", "d3_ret_pct", "d5_ret_pct", "d10_ret_pct", "d20_ret_pct",
                 "max_up_pct_20", "max_dn_pct_20", "hit_mid_day", "hit_target_day", "broke_stop_day", "first_event", "outcome", "days_tracked", "status", "last_tracked_date"]
-        sets = ", ".join(c + " = ?" for c in cols)
+        sets = ", ".join(c + " = ?" for c in cols) + ", return_basis = 'entry_price'"
         await db.execute("UPDATE tracking SET %s, updated_at = ? WHERE signal_id = ?" % sets,
                          [res.get(c) for c in cols] + [datetime.now(config.JST).isoformat(timespec="seconds"), r["signal_id"]])
         updated += 1
@@ -125,7 +136,7 @@ async def notify_exits(db: Database, r: Dict[str, Any], res: Dict[str, Any], pos
     """
     # 出口を知らせるのは「買い場として実際に通知したもの」だけ。
     # 記録用に追いかけている方式A/Bや、品質で見送ったものまで鳴らすと意味がなくなる。
-    if (r.get("delivered") or "none") != "realtime":
+    if not delivery.realtime_sent(r.get("delivered")):
         return 0
     # 出口は、その銘柄の通知が立てたスレッドに追記する（入りから出口まで1本にまとまる）
     thread_id = discord.thread_id_from_url(r.get("discord_thread_url"))
@@ -134,7 +145,6 @@ async def notify_exits(db: Database, r: Dict[str, Any], res: Dict[str, Any], pos
         return 0
     already = set(x for x in str(r.get("notified_exits") or "").split(",") if x)
     entry = float(r["entry_price"])
-    long = (r.get("side") or "LONG") != "SHORT"
     pairs = [("mid", res.get("hit_mid_day")), ("target", res.get("hit_target_day")), ("stop", res.get("broke_stop_day"))]
     fresh = sorted([(d, ev) for ev, d in pairs if d and ev not in already])
     if not fresh:
@@ -142,12 +152,14 @@ async def notify_exits(db: Database, r: Dict[str, Any], res: Dict[str, Any], pos
     sent = 0
     for day, ev in fresh:
         close = post[day - 1].close if len(post) >= day else None
-        ret = ((close / entry - 1.0) if long else (entry / close - 1.0)) * 100.0 if close else None
-        await discord.post_in_thread(url, thread_id, formatting.exit_line(r, ev, day, close, ret))
-        already.add(ev)
-        sent += 1
-    await db.execute("UPDATE tracking SET notified_exits = ? WHERE signal_id = ?",
-                     [",".join(sorted(already)), r["signal_id"]])
+        ret = return_pct(r.get("side") or "LONG", entry, close) if close is not None else None
+        result = await delivery.send(db, "exit:%s:%s" % (r["signal_id"], ev), url,
+                                     formatting.exit_line(r, ev, day, close, ret), thread_id=thread_id)
+        if result:
+            already.add(ev)
+            sent += 1
+            await db.execute("UPDATE tracking SET notified_exits = ? WHERE signal_id = ?",
+                             [",".join(sorted(already)), r["signal_id"]])
     return sent
 
 

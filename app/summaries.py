@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from . import ai, config, discord, formatting, market, pipeline
+from . import ai, config, delivery, discord, formatting, market, pipeline
 from .db import Database
 
 JST = config.JST
@@ -28,19 +28,25 @@ def _class_rank(cls: str) -> int:
 
 
 async def close_digest(db: Database, date: Optional[str], force: bool) -> Dict[str, Any]:
+    async with delivery.event_lock(db, "summary:close_digest"):
+        return await _close_digest(db, date, force)
+
+
+async def _close_digest(db: Database, date: Optional[str], force: bool) -> Dict[str, Any]:
     target = date or today()
+    await _notify_lapsed(db, target)
     if await already_sent(db, "close_digest", target) and not force:
         return {"ok": True, "skipped": True, "reason": "already sent", "date": target}
-    rows = [dict(r) for r in await db.execute("SELECT * FROM signals WHERE bar_date = ? AND c_fired = 1", [target])]
+    rows = [dict(r) for r in await db.execute("SELECT * FROM signals WHERE bar_date = ? AND c_fired = 1 AND mode != 'preview'", [target])]
     for r in rows:
         try:
             r["suppressed_reason"] = (json.loads(r.get("metrics_json") or "{}") or {}).get("suppressed_reason")
         except Exception:  # noqa: BLE001
             r["suppressed_reason"] = None
     rows.sort(key=lambda r: (_class_rank(r.get("base_class") or ""), 0 if r.get("quality_grade") == "A" else 1, -(int(r.get("touch_up") or 0) + int(r.get("touch_dn") or 0))))
-    breaks = [dict(r) for r in await db.execute("SELECT * FROM signals WHERE bar_date = ? AND (break_up = 1 OR break_down = 1) AND mode = 'signal'", [target])]
+    breaks = [dict(r) for r in await db.execute("SELECT * FROM signals WHERE bar_date = ? AND (break_up = 1 OR break_down = 1) AND mode != 'preview'", [target])]
     counts = await db.fetch_one(
-        "SELECT COUNT(*) AS received, SUM(a_fired) AS a_n, SUM(b_fired) AS b_n, SUM(c_fired) AS c_n FROM signals WHERE bar_date = ?", [target])
+        "SELECT COUNT(*) AS received, SUM(a_fired) AS a_n, SUM(b_fired) AS b_n, SUM(c_fired) AS c_n FROM signals WHERE bar_date = ? AND mode != 'preview'", [target])
     stats_line = "受信 %s件｜発火 A %s / B %s / C %s" % (counts.get("received"), counts.get("a_n") or 0, counts.get("b_n") or 0, counts.get("c_n") or 0) if counts else ""
     ai_lines: Dict[str, str] = {}
     for r in rows[: config.AI_TOP_N]:
@@ -51,10 +57,11 @@ async def close_digest(db: Database, date: Optional[str], force: bool) -> Dict[s
         text = await ai.comment(r, stats, None, "digest")
         ai_lines[str(r["signal_id"])] = text
         await db.execute("UPDATE signals SET ai_comment = ? WHERE signal_id = ?", [text, r["signal_id"]])
-    await _notify_lapsed(db, target)
     message = formatting.close_digest(target, rows, breaks, stats_line, ai_lines, "")
     tname = "引け後まとめ %s 候補%d件" % (target[5:], len(rows)) if config.DISCORD_DIGEST_IS_FORUM else None
-    url = await discord.post(config.DISCORD_WEBHOOK_URL_DIGEST, message, tname)
+    url = await delivery.send(db, "summary:close:" + target, config.DISCORD_WEBHOOK_URL_DIGEST, message, tname, force=force)
+    if not url:
+        return {"ok": False, "date": target, "count": len(rows), "error": "Discord送信失敗またはWebhook未設定"}
     for r in rows:
         new_state = "both" if r.get("delivered") in ("realtime", "both") else "digest"
         await db.execute("UPDATE signals SET delivered = ? WHERE signal_id = ?", [new_state, r["signal_id"]])
@@ -69,68 +76,108 @@ async def _notify_lapsed(db: Database, target: str) -> int:
     黙って終わると「買ってよかったのか」が分からなくなるので、必ず結末を書く。
     """
     rows = await db.execute(
-        "SELECT * FROM signals WHERE bar_date = ? AND mode = 'preview' AND delivered = 'realtime' "
+        "SELECT * FROM signals WHERE bar_date = ? AND mode = 'preview' AND delivered IN ('realtime','both') "
         "AND discord_thread_url IS NOT NULL", [target])
     sent = 0
     for r in rows:
         r = dict(r)
-        ok = await db.scalar(
-            "SELECT COUNT(*) AS c FROM signals WHERE symbol = ? AND bar_date = ? AND mode = 'signal' AND c_fired = 1",
+        final = await db.fetch_one(
+            "SELECT * FROM signals WHERE symbol = ? AND bar_date = ? AND mode != 'preview' ORDER BY received_at DESC LIMIT 1",
             [r["symbol"], target])
-        if ok:
+        if final and final.get("c_fired") and final.get("c_side") == r.get("c_side"):
             continue
         tid = discord.thread_id_from_url(r.get("discord_thread_url"))
         if not tid:
             continue
-        await discord.post_in_thread(config.DISCORD_WEBHOOK_URL_REALTIME, tid, formatting.lapsed_line(r))
-        sent += 1
+        message = formatting.lapsed_line(r, final.get("price")) if final else "⏳ 引けの確報が未受信です。速報の成立・失効はまだ確認できません。"
+        stage = "lapsed" if final else "unconfirmed"
+        result = await delivery.send(db, stage + ":" + r["signal_id"], config.DISCORD_WEBHOOK_URL_REALTIME, message, thread_id=tid)
+        if not result:
+            raise RuntimeError("速報の確定状況をDiscordへ送信できませんでした")
+        sent += bool(result)
     return sent
 
 
 async def morning(db: Database, date: Optional[str], force: bool) -> Dict[str, Any]:
+    async with delivery.event_lock(db, "summary:morning"):
+        return await _morning(db, date, force)
+
+
+async def _morning(db: Database, date: Optional[str], force: bool) -> Dict[str, Any]:
     target = date or today()
     if await already_sent(db, "morning", target) and not force:
         return {"ok": True, "skipped": True, "reason": "already sent", "date": target}
     # 今日の寄りで手を出す候補＝前営業日に実際に通知したもの
-    prev = await db.scalar("SELECT MAX(bar_date) AS d FROM signals WHERE bar_date < ? AND delivered = 'realtime'", [target])
+    prev = await db.scalar("SELECT MAX(bar_date) AS d FROM signals WHERE bar_date < ? AND mode != 'preview'", [target])
     rows = [dict(r) for r in await db.execute(
-        "SELECT * FROM signals WHERE bar_date = ? AND delivered = 'realtime'", [prev])] if prev else []
+        "SELECT * FROM signals WHERE bar_date = ? AND mode != 'preview' AND delivered IN ('realtime','both')", [prev])] if prev else []
     rows.sort(key=lambda r: (_class_rank(r.get("base_class") or ""), 0 if r.get("quality_grade") == "A" else 1))
     # 出口が近い保有中のもの（中心まで残り2％以内、または端の外に出ている）
     exits = [dict(r) for r in await db.execute(
         "SELECT s.symbol, s.name, s.c_side, s.bar_date, s.price, s.ch_mid, s.ch_upper, s.ch_lower, "
         "t.d1_close, t.days_tracked, t.hit_mid_day, t.broke_stop_day "
         "FROM tracking t JOIN signals s ON s.signal_id = t.signal_id "
-        "WHERE t.status = 'open' AND s.delivered = 'realtime' ORDER BY s.bar_date")]
+        "WHERE t.status = 'open' AND s.delivered IN ('realtime','both') ORDER BY s.bar_date")]
     message = formatting.morning_message(target, rows, exits)
     tname = "寄り前 %s 候補%d件" % (target[5:], len(rows)) if config.DISCORD_DIGEST_IS_FORUM else None
-    url = await discord.post(config.DISCORD_WEBHOOK_URL_DIGEST, message, tname)
+    url = await delivery.send(db, "summary:morning:" + target, config.DISCORD_WEBHOOK_URL_DIGEST, message, tname, force=force)
+    if not url:
+        return {"ok": False, "date": target, "count": len(rows), "error": "Discord送信失敗またはWebhook未設定"}
     await mark_sent(db, "morning", target, len(rows))
     return {"ok": True, "date": target, "count": len(rows), "from": prev, "url": url}
 
 
 async def monthly(db: Database, month: Optional[str], force: bool) -> Dict[str, Any]:
+    async with delivery.event_lock(db, "summary:monthly"):
+        if month:
+            return await _monthly(db, month, force)
+        previous = (datetime.now(JST).replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        pending = await db.execute(
+            "SELECT DISTINCT substr(bar_date,1,7) AS month FROM signals WHERE mode != 'preview' AND c_fired = 1 "
+            "AND substr(bar_date,1,7) <= ? AND (NOT EXISTS "
+            "(SELECT 1 FROM summary_sent WHERE summary_type = 'monthly' AND target_date = substr(signals.bar_date,1,7)) "
+            "OR NOT EXISTS (SELECT 1 FROM tracking t WHERE t.signal_id = signals.signal_id AND t.status = 'done')) ORDER BY month",
+            [previous])
+        months = sorted({previous} | {r["month"] for r in pending})
+        reports = [await _monthly(db, m, force) for m in months]
+        return {"ok": all(r.get("ok") for r in reports), "reports": reports}
+
+
+async def _monthly(db: Database, month: str, force: bool) -> Dict[str, Any]:
     """month: YYYY-MM。省略時は前月。"""
     if not month:
         first = datetime.now(JST).replace(day=1)
         month = (first - timedelta(days=1)).strftime("%Y-%m")
     if await already_sent(db, "monthly", month) and not force:
-        return {"ok": True, "skipped": True, "reason": "already sent", "month": month}
+        unfinished = await db.scalar(
+            "SELECT COUNT(*) FROM signals s LEFT JOIN tracking t ON t.signal_id = s.signal_id "
+            "WHERE s.mode != 'preview' AND s.c_fired = 1 AND substr(s.bar_date,1,7) = ? AND (t.status IS NULL OR t.status != 'done')", [month])
+        if not unfinished:
+            return {"ok": True, "skipped": True, "reason": "already sent", "month": month}
+        # Repair a legacy premature final marker while its cohort is unfinished.
+        await db.execute("DELETE FROM summary_sent WHERE summary_type = 'monthly' AND target_date = ?", [month])
     table = [dict(r) for r in await db.execute(
         "SELECT s.base_class, s.c_kind, COUNT(*) AS n, "
         "AVG(CASE WHEN t.hit_target_day IS NOT NULL THEN 100.0 ELSE 0 END) AS reach_rate_pct, "
         "AVG(t.hit_target_day) AS avg_days, AVG(t.d10_ret_pct) AS avg_ret_10d, AVG(t.max_dn_pct_20) AS avg_dd "
         "FROM signals s JOIN tracking t ON t.signal_id = s.signal_id "
-        "WHERE s.c_fired = 1 AND t.status = 'done' AND substr(s.bar_date, 1, 7) = ? "
+        "WHERE s.c_fired = 1 AND s.mode != 'preview' AND t.status = 'done' AND substr(s.bar_date, 1, 7) = ? "
         "GROUP BY s.base_class, s.c_kind ORDER BY s.base_class, s.c_kind", [month])]
     totals = await db.fetch_one(
         "SELECT COUNT(*) AS n, SUM(a_fired) AS a_n, SUM(b_fired) AS b_n, SUM(c_fired) AS c_n FROM signals s "
-        "WHERE substr(s.bar_date, 1, 7) = ?", [month]) or {}
+        "WHERE s.mode != 'preview' AND substr(s.bar_date, 1, 7) = ?", [month]) or {}
+    completed = sum(int(r["n"]) for r in table)
+    pending = int(totals.get("c_n") or 0) - completed
+    totals.update(completed=completed, pending=max(0, pending))
     message = formatting.monthly_message(month, table, totals)
     tname = "月次集計 %s" % month if config.DISCORD_DIGEST_IS_FORUM else None
-    url = await discord.post(config.DISCORD_WEBHOOK_URL_DIGEST, message, tname)
-    await mark_sent(db, "monthly", month, len(table))
-    return {"ok": True, "month": month, "rows": len(table), "url": url}
+    key = "summary:monthly:%s:%d:%d" % (month, completed, pending)
+    url = await delivery.send(db, key, config.DISCORD_WEBHOOK_URL_DIGEST, message, tname, force=force)
+    if not url:
+        return {"ok": False, "month": month, "error": "Discord送信失敗またはWebhook未設定"}
+    if pending == 0:
+        await mark_sent(db, "monthly", month, completed)
+    return {"ok": True, "month": month, "rows": len(table), "completed": completed, "pending": pending, "provisional": pending > 0, "url": url}
 
 
 async def receive_check(db: Database, date: Optional[str], expected: int) -> Dict[str, Any]:

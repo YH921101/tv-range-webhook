@@ -8,7 +8,7 @@ from . import levels
 CLASS_JP = {"uptrend_pause": "上昇中のヨコヨコ", "bottoming": "底値圏", "directionless": "方向感なし", "downtrend": "下落中"}
 KIND_JP = {"entry": "到達", "deep": "深追い", "spring": "復帰", "pullback": "押し目", "outside": "端の外"}
 SIDE_JP = {"LONG": "下端 買い", "SHORT": "上端 売り"}
-# 一目で分かる印。信頼度（＝いま引いている端がどれだけ確かか）をそのまま記号にしたもの。
+# 印は価格の重なりだけを表す。売買の成功率、枠品質、データ照合とは別。
 # 儲かる確率ではなく「枠の確かさ」なので、そこは取り違えないこと。
 MARK = {"強": "◎", "中": "○", "弱": "△"}
 
@@ -62,13 +62,31 @@ def head_line(row: Dict[str, Any], prefix: str = "") -> str:
     sc = row.get("confidence_score")
     conf_text = conf + ("" if sc is None else " %s点" % f(sc, 0))
     mark = MARK.get(conf, "・")
-    return "%s %s%s｜日足 %s%s｜%s｜品質 %s（反応 上%s / 下%s）｜信頼度 %s" % (
+    return "%s %s%s｜日足 %s%s｜%s｜枠品質 %s（反応 上%s / 下%s）｜節目の重なり %s" % (
         mark, (prefix + " ") if prefix else "", display_name(row),
         side, ("・" + kind if kind and kind != "到達" else ""), cls, grade,
         row.get("touch_up"), row.get("touch_dn"), conf_text)
 
 
-def realtime_message(row: Dict[str, Any], stats: Optional[Dict[str, Any]] = None, provisional: bool = False) -> str:
+def realtime_message(row: Dict[str, Any], stats: Optional[Dict[str, Any]] = None, provisional: bool = False, chart_available: bool = False) -> str:
+    if chart_available:
+        # Spatial information is labelled on the attached chart. Keep textual
+        # warnings and the confidence explanation available outside the image.
+        compact = [head_line(row, "⚡速報（未確定）" if provisional else "")]
+        compact.append("💹 %s%s（%s%%）" % (yen(row.get("price"), row.get("currency")), unit(row.get("currency")), f(row.get("change_pct"), 1, True)))
+        if row.get("confidence_detail"):
+            compact.append("🔎 " + str(row["confidence_detail"]))
+        if row.get("cautions"):
+            compact.append("⚠ " + str(row["cautions"]))
+        if row.get("verify_status") == "mismatch":
+            compact.append("⚠ Render 側の再計算と食い違いあり（記録済み）")
+        if stats and stats.get("n", 0) >= 10:
+            compact.append("🧭 同条件の実績：%d件 → 反対側の端に到達 %s%%、平均 %s日" % (stats["n"], f(stats.get("reach_rate_pct"), 0), f(stats.get("avg_days"), 1)))
+        if row.get("ai_comment"):
+            compact.append("📝 " + str(row["ai_comment"]))
+        if row.get("tv_url"):
+            compact.append("🔗 " + str(row["tv_url"]))
+        return "\n".join(compact)
     price = row.get("price")
     _y = lambda v: yen(v, row.get("currency"))
     lines = [head_line(row, "⚡速報（未確定）" if provisional else "")]
@@ -86,7 +104,7 @@ def realtime_message(row: Dict[str, Any], stats: Optional[Dict[str, Any]] = None
             _y(row.get("ch_mid")), pct_to(row.get("ch_mid"), price), _y(row.get("ch_upper")), pct_to(row.get("ch_upper"), price),
             _y(row.get("ch_lower")), pct_to(row.get("ch_lower"), price)))
     if row.get("confidence_detail"):
-        lines.append("🔎 信頼度の内訳：" + str(row["confidence_detail"]))
+        lines.append("🔎 節目の重なり：" + str(row["confidence_detail"]))
     zones = row.get("levels") or []
     if zones:
         lines.append("📍 目印が重なっている価格帯（枠の中／抜けた先／割れた先）")
@@ -115,7 +133,7 @@ def thread_name(row: Dict[str, Any], date_text: str) -> str:
     cls = CLASS_JP.get(row.get("base_class") or "", "")
     # スレッドの一覧で印が先に見えるように、先頭に置く
     mark = MARK.get(row.get("confidence") or "", "・")
-    return "%s %s %s %s%s %s 信頼度%s" % (
+    return "%s %s %s %s%s %s 重なり%s" % (
         mark, date_text[5:], display_name(row), side,
         ("・" + kind if kind in ("復帰", "押し目", "端の外") else ""), cls, row.get("confidence") or "-")
 
@@ -207,7 +225,9 @@ def morning_message(date_text: str, rows: List[Dict[str, Any]], holding: Optiona
 
 
 def monthly_message(month_text: str, table: List[Dict[str, Any]], totals: Dict[str, Any]) -> str:
-    lines = ["📈 月次集計 %s｜対象 %d件（追跡完了分）" % (month_text, int(totals.get("n") or 0))]
+    completed = totals.get("completed", sum(int(t.get("n") or 0) for t in table))
+    pending = totals.get("pending", 0)
+    lines = ["📈 月次集計 %s%s｜追跡完了 %d件／未完了 %d件" % (month_text, "（暫定）" if pending else "（確定）", completed, pending)]
     lines.append("")
     lines.append("区分｜件数｜到達率｜平均日数｜10日後平均｜最大逆行平均")
     for t in table:
@@ -215,7 +235,7 @@ def monthly_message(month_text: str, table: List[Dict[str, Any]], totals: Dict[s
             CLASS_JP.get(t.get("base_class") or "", t.get("base_class") or "-"), KIND_JP.get(t.get("c_kind") or "", t.get("c_kind") or ""),
             int(t.get("n") or 0), f(t.get("reach_rate_pct"), 0), f(t.get("avg_days"), 1), f(t.get("avg_ret_10d"), 1, True), f(t.get("avg_dd"), 1)))
     lines.append("")
-    lines.append("方式別（記録のみ含む）：A %s件 / B %s件 / C %s件" % (totals.get("a_n", "-"), totals.get("b_n", "-"), totals.get("c_n", "-")))
+    lines.append("方式別（記録のみ含む）：A %s件 / B %s件 / C %s件" % (totals.get("a_n") or 0, totals.get("b_n") or 0, totals.get("c_n") or 0))
     return "\n".join(lines)
 
 
@@ -247,6 +267,8 @@ def confirm_line(row: Dict[str, Any]) -> str:
 def lapsed_line(row: Dict[str, Any], price: Any = None) -> str:
     """速報は出たが、引けでは条件を外れたときの一行。"""
     _y = lambda v: yen(v, row.get("currency"))
-    p = price if price is not None else row.get("price")
+    if price is None:
+        return "⏳ 引けの確報が未受信です。速報の成立・失効はまだ確認できません。"
+    p = price
     return "↩️ 引けでは条件を外れた｜終値 %s%s｜速報どおりに買っていたら、翌日の動きは慎重に見たい" % (
         _y(p), unit(row.get("currency")))

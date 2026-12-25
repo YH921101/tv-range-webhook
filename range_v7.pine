@@ -1,5 +1,5 @@
 //@version=6
-indicator("Range Fade v7.17（レンジ端の押し目・alert JSON）", shorttitle="Range v7", overlay=true, max_labels_count=500, max_lines_count=100, max_boxes_count=50)
+indicator("Range Fade v7.18（レンジ端の押し目・alert JSON）", shorttitle="Range v7", overlay=true, max_labels_count=500, max_lines_count=100, max_boxes_count=50)
 
 // =====================================================
 // Range Fade v7
@@ -9,8 +9,8 @@ indicator("Range Fade v7.17（レンジ端の押し目・alert JSON）", shortti
 //
 // 鳴る条件（買い側。売り側は上下を裏返すだけ）
 //   ① 下端での反応点が 2回以上（枠が効いている証拠）
-//   ② 枠の幅が ATR の 3〜15倍（狭すぎ・荒すぎを外す）
-//   ③ 枠の安定度が 0.70 以上（枠の線が動きすぎていない）
+//   ② 枠の幅が ATR の 2.75〜15倍（狭すぎ・荒すぎを外す）
+//   ③ 期間変更への頑健性が 0.65 以上（回帰期間を変えたときの傾き・幅の差）
 //   ④ 位置が下端から 15% 以内。下端を割っても −15% までは可
 //   終わり：枠の外で 3本続けて引けたら崩れ（brokeUp / brokeDown）
 //
@@ -40,7 +40,7 @@ indicator("Range Fade v7.17（レンジ端の押し目・alert JSON）", shortti
 // 詳しい仕様・パラメータの意味は「レンジ通知 Pine 設計書」を参照
 // =====================================================
 
-PINE_VERSION = "range_v7.17"
+PINE_VERSION = "range_v7.18"
 
 // ---------- 入力：チャネル ----------
 gCh = "チャネル"
@@ -671,6 +671,34 @@ if showWhy and (aFired or bFired) and not cFired
     label.new(bar_index, sideLong ? low : high, sideLong ? reasonBuy : reasonSell, xloc=xloc.bar_index, style=sideLong ? label.style_label_up : label.style_label_down, color=color.new(#8A949E, 35), textcolor=color.white, size=size.tiny)
 
 // 移動平均線（マニュアルの色：5 赤・10 青・20 橙・50 緑・100 紫）
+int wlSide  = cFired ? (cSide == "LONG" ? 1 : 2) : 0
+int wlKind  = cKind == "entry" ? 1 : cKind == "deep" ? 2 : cKind == "spring" ? 3 : cKind == "pullback" ? 4 : cKind == "outside" ? 5 : 0
+int wlClass = baseClass == "uptrend_pause" ? 1 : baseClass == "bottoming" ? 2 : baseClass == "directionless" ? 3 : 4
+
+plot(wlSide,         "wl_sig",   display=display.data_window)
+plot(wlKind,         "wl_kind",  display=display.data_window)
+plot(wlClass,        "wl_class", display=display.data_window)
+plot(lenUse,         "wl_len",   display=display.data_window)
+plot(upperB,         "wl_upper", display=display.data_window)
+plot(lowerB,         "wl_lower", display=display.data_window)
+plot(mid,            "wl_mid",   display=display.data_window)
+plot(atr,            "wl_atr",   display=display.data_window)
+plot(posB,           "wl_pos",   display=display.data_window)
+plot(slopeAtr * 100, "wl_slope", display=display.data_window)
+plot(effRatio * 100, "wl_eff",   display=display.data_window)
+plot(touchUp,        "wl_tup",   display=display.data_window)
+plot(touchDn,        "wl_tdn",   display=display.data_window)
+plot(stability * 100,"wl_stab",  display=display.data_window)
+plot(widthPct * 10,  "wl_wpct",  display=display.data_window)
+plot(widthAtr * 10,  "wl_watr",  display=display.data_window)
+plot(breakUpEvent ? 1 : breakDownEvent ? 2 : 0, "wl_brk", display=display.data_window)
+
+// First 20 plots are reserved for alert placeholders. Do not move below visual plots.
+plot(slope * 10000, "wl_chslope", display=display.data_window)
+plot(basisB == "σ×倍率" ? sigmaMult * 100 : -pctile, "wl_widthcode", display=display.data_window)
+wlParamsDefault = maxSlopeAtr == 0.10 and maxEffRatio == 0.35 and flatThr == -0.5 and touchZonePct == 15.0 and touchExitPct == 35.0 and minWidthPct == 0.0 and minWidthAtr == 2.75 and maxWidthAtr == 15.0 and stabDelta == 5 and minStability == 0.65
+plot(wlParamsDefault ? 1 : 0, "wl_params", display=display.data_window)
+
 plot(showMa5 ? ma5 : na, "5MA", color=color.new(#E53935, 0), linewidth=1)
 plot(showMa10 ? ma10 : na, "10MA", color=color.new(#1E88E5, 0), linewidth=1)
 plot(showMa20 ? ma20 : na, "20MA", color=color.new(#FB8C00, 0), linewidth=2)
@@ -866,35 +894,14 @@ if shouldSend or isPreview
 // 引きずられて丸められることがある。100倍・10倍して整数に近づけて送り、Render が戻す。
 // =====================================================
 
-int wlSide  = cFired ? (cSide == "LONG" ? 1 : 2) : 0
-int wlKind  = cKind == "entry" ? 1 : cKind == "deep" ? 2 : cKind == "spring" ? 3 : cKind == "pullback" ? 4 : cKind == "outside" ? 5 : 0
-int wlClass = baseClass == "uptrend_pause" ? 1 : baseClass == "bottoming" ? 2 : baseClass == "directionless" ? 3 : 4
 
-plot(wlSide,         "wl_sig",   display=display.data_window)
-plot(wlKind,         "wl_kind",  display=display.data_window)
-plot(wlClass,        "wl_class", display=display.data_window)
-plot(lenUse,         "wl_len",   display=display.data_window)
-plot(upperB,         "wl_upper", display=display.data_window)
-plot(lowerB,         "wl_lower", display=display.data_window)
-plot(mid,            "wl_mid",   display=display.data_window)
-plot(atr,            "wl_atr",   display=display.data_window)
-plot(posB,           "wl_pos",   display=display.data_window)
-plot(slopeAtr * 100, "wl_slope", display=display.data_window)
-plot(effRatio * 100, "wl_eff",   display=display.data_window)
-plot(touchUp,        "wl_tup",   display=display.data_window)
-plot(touchDn,        "wl_tdn",   display=display.data_window)
-plot(stability * 100,"wl_stab",  display=display.data_window)
-plot(widthPct * 10,  "wl_wpct",  display=display.data_window)
-plot(widthAtr * 10,  "wl_watr",  display=display.data_window)
-plot(breakUpEvent ? 1 : breakDownEvent ? 2 : 0, "wl_brk", display=display.data_window)
-
-alertcondition(cFired and cSide == "LONG", "レンジ下端の買い（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+alertcondition(cFired and cSide == "LONG", "レンジ下端の買い（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.18","mode":"signal","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}},"ch_slope_x10000":{{plot("wl_chslope")}},"width_code":{{plot("wl_widthcode")}},"params_default":{{plot("wl_params")}}}}')
 
 // 引け前速報を一括で張るとき（アラートのトリガーは「バーごとに1回」にする）
-alertcondition(isPreview and cSide == "LONG", "レンジ下端の買い・引け前速報（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"preview","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+alertcondition(isPreview and cSide == "LONG", "レンジ下端の買い・引け前速報（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.18","mode":"preview","side":"LONG","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}},"ch_slope_x10000":{{plot("wl_chslope")}},"width_code":{{plot("wl_widthcode")}},"params_default":{{plot("wl_params")}}}}')
 
-alertcondition(cFired and cSide == "SHORT", "レンジ上端の売り（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"SHORT","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+alertcondition(cFired and cSide == "SHORT", "レンジ上端の売り（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.18","mode":"signal","side":"SHORT","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"kind":{{plot("wl_kind")}},"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}},"ch_slope_x10000":{{plot("wl_chslope")}},"width_code":{{plot("wl_widthcode")}},"params_default":{{plot("wl_params")}}}}')
 
 // 崩れ（上抜け・下抜け）も一括用に出す。①を使うときは alert() が拾うので不要だが、
 // ②③で張ったときに崩れの記録が落ちないように、同じ形で1本用意しておく。
-alertcondition(breakUpEvent or breakDownEvent, "レンジ崩れ（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.17","mode":"signal","side":"BREAK","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"brk":{{plot("wl_brk")}},"kind":0,"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}}}}')
+alertcondition(breakUpEvent or breakDownEvent, "レンジ崩れ（一括用）", '{"v":3,"src":"wl","pine_version":"range_v7.18","mode":"signal","side":"BREAK","symbol":"{{ticker}}","tf":"{{interval}}","bar_time":"{{time}}","price":{{close}},"open":{{open}},"high":{{high}},"low":{{low}},"volume":{{volume}},"wl":{"brk":{{plot("wl_brk")}},"kind":0,"class":{{plot("wl_class")}},"len":{{plot("wl_len")}},"upper":{{plot("wl_upper")}},"lower":{{plot("wl_lower")}},"mid":{{plot("wl_mid")}},"atr":{{plot("wl_atr")}},"pos":{{plot("wl_pos")}},"slope_x100":{{plot("wl_slope")}},"eff_x100":{{plot("wl_eff")}},"tup":{{plot("wl_tup")}},"tdn":{{plot("wl_tdn")}},"stab_x100":{{plot("wl_stab")}},"wpct_x10":{{plot("wl_wpct")}},"watr_x10":{{plot("wl_watr")}},"ch_slope_x10000":{{plot("wl_chslope")}},"width_code":{{plot("wl_widthcode")}},"params_default":{{plot("wl_params")}}}}')

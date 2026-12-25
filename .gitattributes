@@ -1,0 +1,2 @@
+# Preserve the Pine file's existing CRLF bytes across platforms.
+range_v7.pine -text whitespace=trailing-space,space-before-tab,cr-at-eol

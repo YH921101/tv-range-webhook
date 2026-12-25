@@ -228,7 +228,7 @@ def recompute(bars: Sequence[Bar], length: int, width_type: str, params: Optiona
     p = {
         "sigma_mult": 2.0, "pctile": 90.0, "max_slope_atr": 0.10, "max_eff_ratio": 0.35,
         "flat_thr": -0.5, "touch_zone": 15.0, "touch_exit": 35.0, "min_width_pct": 0.0,
-        "min_width_atr": 3.0, "max_width_atr": 15.0, "stab_delta": 5, "min_stability": 0.7,
+        "min_width_atr": 2.75, "max_width_atr": 15.0, "stab_delta": 5, "min_stability": 0.65,
     }
     if params:
         p.update(params)

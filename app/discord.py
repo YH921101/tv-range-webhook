@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
@@ -44,13 +44,18 @@ def _retry_after(resp: httpx.Response) -> float:
 
 
 def split_message(message: str, max_chars: int = 1800) -> List[str]:
-    if len(message) <= max_chars:
-        return [message]
     parts: List[str] = []
     buf = ""
     for line in message.split("\n"):
+        while len(line) > max_chars:
+            if buf:
+                parts.append(buf)
+                buf = ""
+            parts.append(line[:max_chars])
+            line = line[max_chars:]
         if len(buf) + len(line) + 1 > max_chars:
-            parts.append(buf)
+            if buf:
+                parts.append(buf)
             buf = line
         else:
             buf = line if not buf else buf + "\n" + line
@@ -64,24 +69,27 @@ def truncate_thread_name(name: str, max_len: int = 100) -> str:
 
 
 async def post(webhook_url: str, message: str, thread_name: Optional[str] = None,
-               attachment: Optional[Dict[str, Any]] = None) -> Optional[str]:
+               attachment: Optional[Dict[str, Any]] = None, *, checkpoint: Optional[Dict[str, Any]] = None,
+               on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None) -> Optional[str]:
     """通常チャンネルにもフォーラムにも使える。フォーラムなら thread_name を渡す。
-    戻り値：最初の投稿の URL。取れなければ None。"""
+    戻り値：全パート送信後の最初の投稿URL。失敗時はNone。"""
     if not webhook_url:
         return None
     chunks = split_message(message)
-    url_out: Optional[str] = None
-    thread_id: Optional[str] = None
+    state = checkpoint if checkpoint is not None else {}
+    url_out = state.get("message_url")
+    thread_id = state.get("thread_id")
     async with _LOCK:
         async with httpx.AsyncClient(timeout=30) as client:
             for i, chunk in enumerate(chunks):
+                if i < state.get("next_chunk", 0):
+                    continue
                 payload: Dict[str, Any] = {"content": chunk, "allowed_mentions": {"parse": []}}
                 params: Dict[str, Any] = {"wait": "true"}
-                if thread_name:
-                    if i == 0:
-                        payload["thread_name"] = truncate_thread_name(thread_name)
-                    elif thread_id:
-                        params["thread_id"] = thread_id
+                if thread_id:
+                    params["thread_id"] = thread_id
+                elif thread_name and i == 0:
+                    payload["thread_name"] = truncate_thread_name(thread_name)
                 if i == 0 and attachment:
                     files = {"files[0]": (attachment["filename"], attachment["data"], attachment.get("content_type", "image/png"))}
                     data = {"payload_json": json.dumps(payload, ensure_ascii=False)}
@@ -91,15 +99,20 @@ async def post(webhook_url: str, message: str, thread_name: Optional[str] = None
                 if resp is None or resp.status_code >= 400:
                     detail = "no response" if resp is None else "%d %s" % (resp.status_code, resp.text[:200])
                     print("discord post failed: " + detail)
-                    break
-                if i == 0:
+                    return None
+                if not url_out:
                     try:
                         j = resp.json()
                         url_out = _message_url(j)
-                        if thread_name:
+                        if thread_name and not thread_id:
                             thread_id = str(j.get("channel_id") or "") or None
                     except Exception:  # noqa: BLE001
-                        pass
+                        return None
+                if not url_out or (thread_name and not thread_id):
+                    return None
+                state.update(next_chunk=i + 1, message_url=url_out, thread_id=thread_id)
+                if on_progress:
+                    await on_progress(state)
                 await asyncio.sleep(config.DISCORD_SEND_SPACING_SECONDS)
     return url_out
 
@@ -116,17 +129,7 @@ async def post_in_thread(webhook_url: str, thread_id: str, message: str) -> Opti
     """既にあるスレッドに追記する。銘柄ごとの記録を1本にまとめるため。"""
     if not webhook_url or not thread_id:
         return None
-    async with _LOCK:
-        async with httpx.AsyncClient(timeout=30) as client:
-            for chunk in split_message(message):
-                resp = await _request_with_retry(
-                    client, "POST", webhook_url, params={"wait": "true", "thread_id": thread_id},
-                    json={"content": chunk, "allowed_mentions": {"parse": []}})
-                if resp is None or resp.status_code >= 400:
-                    print("discord thread post failed")
-                    return None
-                await asyncio.sleep(config.DISCORD_SEND_SPACING_SECONDS)
-    return "ok"
+    return await post(webhook_url, message, checkpoint={"thread_id": thread_id})
 
 
 def _message_url(j: Dict[str, Any]) -> Optional[str]:
