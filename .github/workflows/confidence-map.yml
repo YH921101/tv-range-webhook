@@ -1,0 +1,30 @@
+name: Minimal per-notification confidence map
+on:
+  push:
+    branches:
+      - codex/history-sample-audit-20261225
+    paths:
+      - jobs/export_confidence_map.py
+      - .github/workflows/confidence-map.yml
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Export notification ID and confidence labels only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -u -m jobs.export_confidence_map
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notification-confidence-map
+          path: notification-confidence-map/
+          retention-days: 1
