@@ -17,7 +17,13 @@ OUT=Path('history-sample-audit')
 
 
 def test_symbol(row):
-    return str(row['symbol']).upper().startswith(('TEST','E2E','SAMPLE'))
+    return bool(row.get('known_fixture')) or str(row['symbol']).upper().startswith(('TEST','E2E','SAMPLE'))
+
+
+def quote_for(row):
+    symbol=str(row.get('tickerid') or row['symbol']).split(':')[-1].upper()
+    exchange=str(row.get('exchange') or str(row.get('tickerid') or '').split(':')[0]).upper()
+    return symbol+'.T' if '.' not in symbol and (exchange in ('TSE','TYO','JPX') or symbol[:1].isdigit()) else symbol
 
 
 def ret(side,entry,price):
@@ -152,11 +158,19 @@ async def main():
         primary=await read('SELECT signal_id,method,side,evaluation_version,status,days_tracked,entry_price,d10_close,d10_ret_pct,d20_close,d20_ret_pct,updated_at FROM tracking ORDER BY signal_id')
         history=(await read('SELECT COUNT(*) AS n FROM tracking_history'))[0]
         raw_by_id={s['signal_id']:s for s in signals}
+        fixture=json.loads(Path('tests/sample_payload.json').read_text(encoding='utf-8'))
+        fixture_keys=('symbol','price','open','high','low','channel','signal','shadow')
+        fixture_ids=[]
+        for s in signals:
+            if all(s['source_fields'].get(k)==fixture.get(k) for k in fixture_keys):
+                s['known_fixture']=True
+                fixture_ids.append(s['signal_id'])
         real=[s for s in signals if s['mode']!='preview' and not test_symbol(s)]
         first=min(s['bar_date'] for s in real)
-        cutoff=(date.fromisoformat(first)+timedelta(days=14)).isoformat()
-        cutoff_month=(date.fromisoformat(first)+timedelta(days=14)).replace(day=1).isoformat()
-        coverage=dict(**totals,first_non_test_bar=first,exclude_before=cutoff,rule='first non-test, non-preview saved bar_date + 14 calendar days',
+        first_received=min(s['received_at'] for s in real)
+        cutoff=(date.fromisoformat(first_received[:10])+timedelta(days=14)).isoformat()
+        coverage=dict(**totals,first_non_test_bar=first,first_regular_received=first_received,known_fixture_ids=fixture_ids,
+                      exclude_before=cutoff,rule='first regular (non-fixture, non-preview) receipt date + 14 calendar days',
                       mode_counts=dict(Counter(s['mode'] for s in signals)),pine_versions=dict(Counter(s.get('pine_version') or '' for s in signals)),
                       delivery_counts=dict(Counter(s['delivered'] for s in signals)),
                       tf_counts=dict(Counter(s.get('tf') or '' for s in signals)),
@@ -184,12 +198,13 @@ async def main():
                 for m in group[:2]:selected[(m['signal_id'],m['method'])]=m
         unknown=[m for m in methods if m['method']=='C' and m['evaluation_version']!=2 and not test_symbol(raw_by_id[m['signal_id']])]
         for m in unknown[:3]:selected[(m['signal_id'],m['method'])]=m
+        for m in methods:
+            if m['signal_id'] in fixture_ids and m['method']=='C' and m['status']=='done':selected[(m['signal_id'],m['method'])]=m
         sample_rows=list(selected.values())
         quote_info={}
         for m in sample_rows:
             s=raw_by_id[m['signal_id']]
-            symbol=str(s.get('tickerid') or s['symbol']).split(':')[-1]
-            quote=symbol if '.' in symbol else symbol+'.T'
+            quote=quote_for(s)
             quote_info[quote]=min(quote_info.get(quote,s['bar_date']),s['bar_date'])
         quotes={}
         async with httpx.AsyncClient(timeout=25,follow_redirects=True,headers={'User-Agent':'Mozilla/5.0'}) as client:
@@ -204,8 +219,7 @@ async def main():
         checks=[]
         for m in sample_rows:
             s=raw_by_id[m['signal_id']]
-            symbol=str(s.get('tickerid') or s['symbol']).split(':')[-1]
-            quote=symbol if '.' in symbol else symbol+'.T'
+            quote=quote_for(s)
             bars,events=quotes[quote]
             result=check_sample(s,m,bars,events)
             result['source_fields']=s['source_fields']
