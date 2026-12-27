@@ -3,6 +3,8 @@ on:
   push:
     branches:
       - codex/history-sample-audit-20261225
+    paths:
+      - jobs/audit_history.py
 permissions:
   contents: read
 jobs:

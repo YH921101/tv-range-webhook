@@ -1,0 +1,31 @@
+name: Delivered signals aggregate-only re-evaluation
+on:
+  push:
+    branches:
+      - codex/history-sample-audit-20261225
+    paths:
+      - jobs/notified_analysis.py
+      - .github/workflows/notified-analysis.yml
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt tzdata
+      - name: Re-evaluate in memory; export de-identified cohort aggregates only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -u -m jobs.notified_analysis
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notified-analysis-aggregates
+          path: notified-analysis-aggregates/
+          retention-days: 30
