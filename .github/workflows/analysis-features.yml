@@ -1,0 +1,29 @@
+name: Read-only notification analysis features
+on:
+  push:
+    branches: [codex/history-sample-audit-20261225]
+    paths:
+      - jobs/export_analysis_features.py
+      - .github/workflows/analysis-features.yml
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Read saved notification features only
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -u -m jobs.export_analysis_features
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notification-analysis-features
+          path: notification-analysis-features/
+          retention-days: 1
