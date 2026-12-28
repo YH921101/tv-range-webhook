@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "simple_rule_checks": 9126,
+  "partial_weighting_checks": 1521,
+  "break_even_timing_checks": 1521,
+  "close_loss_guard_checks": 1521,
+  "trailing_close_checks": 1521,
+  "fixed_half_mix_checks": 2316,
+  "center_limit3_checks": 1521,
+  "aggregate_groups": 156,
+  "original_candidate_plan_and_learning_selection_hashes_unchanged": true,
+  "followups_explicitly_post_result": true,
+  "all_candidate_cost_monotonicity_checked": true
+}

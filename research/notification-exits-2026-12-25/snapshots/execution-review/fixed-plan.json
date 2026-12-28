@@ -1,0 +1,70 @@
+{
+  "fixed_at_utc": "2026-12-27T05:06:15.831411+00:00",
+  "study_type": "Additional retrospective execution simulation; prior horizon results were already known. Not an untouched holdout.",
+  "scope": {
+    "start": "2026-09-28",
+    "as_of": "2026-12-25",
+    "source_notifications": 775,
+    "exclusions": "Same as the preceding delivered-C cohort: launch fortnight, period split symbols, invalid daily reference bars."
+  },
+  "primary": "daily_alert_next_open",
+  "secondary": "preplaced_target_limit",
+  "entry": "Unconditional market entry at next daily-session open after the notification market date; reject recorded notifications arriving at/after that open.",
+  "levels": "Freeze opposite-edge target and same-side edge stop at notification values. Center is informative, not a take-profit order.",
+  "close_stop_consecutive_bars": 3,
+  "stop_count": "Count closes from entry session onward; do not count the notification-day close, matching jobs.track.",
+  "max_holding_sessions": 20,
+  "expiry": "Exit at session 21 open, after 20 complete holding sessions.",
+  "primary_exit": "At each daily close, stop after 3 consecutive closes outside the frozen stop edge; otherwise target touch via high/low. Execute at next session open. Stop label wins same-day ties.",
+  "secondary_exit": "Place target limit after entry. Require a strict daily trade-through; fill at limit, or opening price improved but reduced by adverse slippage and bounded by limit. A limit filled intraday precedes a stop known only at close. Stops and expiry still exit at next open.",
+  "beyond_target_open": "Do not select away gaps after seeing them. An opening gap already through the target is entered and immediately covered in the limit variant, paying modeled costs.",
+  "primary_cohort": "All candidates with 21 complete post-notification sessions by the fixed cutoff, irrespective of whether they exit early. Other candidates remain a separate censored/open ledger.",
+  "missing_data": "No forward-fill. Invalid/missing required bars cause an explicitly reported failure, never a flat return.",
+  "cost_scenarios": [
+    {
+      "name": "zero_cost",
+      "commission_bps_each_leg": 0,
+      "market_slippage_bps_each_leg": 0,
+      "short_borrow_annual_pct": 0,
+      "long_financing_annual_pct": 0
+    },
+    {
+      "name": "base_assumption",
+      "commission_bps_each_leg": 5,
+      "market_slippage_bps_each_leg": 5,
+      "short_borrow_annual_pct": 3,
+      "long_financing_annual_pct": 0
+    },
+    {
+      "name": "high_cost",
+      "commission_bps_each_leg": 10,
+      "market_slippage_bps_each_leg": 15,
+      "short_borrow_annual_pct": 30,
+      "long_financing_annual_pct": 0
+    }
+  ],
+  "cost_scope": "Illustrative proportional costs, not broker quotes. Long is cash-funded. No leverage, taxes, FX conversion, settlement-specific fees, recalls or actual short-locate validation.",
+  "borrow_calculation": "Fixed annual rate on close-marked share value for each calendar interval held overnight /365, normalized by actual entry fill. At least one close-valued day for same-day short round trips.",
+  "dividends": "Gross cash dividends accrued if entry date < ex-date <= exit date; subtract for shorts. No withholding or broker-specific dividend-in-lieu tax adjustment.",
+  "benchmarks": {
+    "same_stock": "Same entry, same stock and side, fixed exit at session 21 open, with identical cost scenario.",
+    "matched_etfs": "Same entry date and next-open exit date as the primary stock trade, same side and cost scenario. TOPIX=1306.T, Nikkei225=1321.T, S&P500=SPY, Nasdaq100=QQQ. ETF proxy basis and stock borrow differences are not eliminated.",
+    "overlap": "Additionally skip new entries in any symbol while a prior position in that symbol is open, including opposite-side alerts. No portfolio capital constraint is implied."
+  },
+  "robustness": [
+    "By market/side",
+    "Mean, median, positive-net rate, normalized profit factor, tails",
+    "9–10 month vs 11–12 month",
+    "Single-position-per-symbol sensitivity",
+    "Matched ETF differences",
+    "Borrow-rate sensitivity at fixed execution assumptions"
+  ],
+  "borrow_sensitivity_annual_pct": [
+    0,
+    3,
+    10,
+    30,
+    100
+  ],
+  "interpretation": "Evidence for continuing requires positive net outcomes and stable comparative results; borrowed-share availability is unknown, so simulated US short results are conditional."
+}

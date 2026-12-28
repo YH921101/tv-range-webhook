@@ -1,0 +1,14 @@
+{
+  "fixed_at_utc": "2026-12-28T15:17:23.690754+00:00",
+  "policy": {
+    "id": "mid_limit_stop3",
+    "label": "中心指値全量利確・枠外3本・20日",
+    "target": "mid",
+    "stop_bars": 3,
+    "horizon": 20,
+    "execution": "limit"
+  },
+  "stage": "Post-result execution follow-up; prior center and one-close-stop results were inspected.",
+  "intent": "Isolate prior-limit execution from the daily center-touch model while retaining the same three-close stop.",
+  "validation": "Exploratory only; frozen learning choices are not revised. No further thresholds are searched."
+}

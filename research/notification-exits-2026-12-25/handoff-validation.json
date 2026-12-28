@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "engine_unit_tests": 21,
+  "replayed_notifications": 507,
+  "replayed_aggregate_groups": 156,
+  "snapshot_metric_checks": 1560,
+  "comparison_tolerance": 1e-09,
+  "private_inputs_published": false,
+  "local_relative_links_checked": 36,
+  "aggregate_only_json_csv_scan_passed": true
+}

@@ -1,0 +1,5 @@
+*.private.json
+.private/
+replay-output/
+__pycache__/
+*.py[cod]

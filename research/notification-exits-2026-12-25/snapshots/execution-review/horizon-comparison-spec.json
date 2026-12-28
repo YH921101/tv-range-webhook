@@ -1,0 +1,23 @@
+{
+  "created_utc": "2026-12-27T13:04:45.293594+00:00",
+  "note": "Post-hoc horizon comparison requested after inspecting the 20-session execution results; not independent validation.",
+  "horizons": [
+    5,
+    10,
+    20
+  ],
+  "cohort": 507,
+  "market_cutoff": "2026-12-25",
+  "cost": {
+    "name": "base_assumption",
+    "commission_bps_each_leg": 5,
+    "market_slippage_bps_each_leg": 5,
+    "short_borrow_annual_pct": 3,
+    "long_financing_annual_pct": 0
+  },
+  "modes": [
+    "daily_alert_next_open",
+    "fixed_hold"
+  ],
+  "limit_definition": "Hold at most N complete sessions and exit at session N+1 open. Earlier target/three-close stops are retained in conditional mode."
+}
