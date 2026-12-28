@@ -1,0 +1,12 @@
+{
+  "fixed_at_utc": "2026-12-28T15:15:17.741387+00:00",
+  "stage": "Post-result exploratory follow-up after inspecting the initial 11 candidates.",
+  "policy": "half_mid_stop3",
+  "weights": {
+    "original": 0.5,
+    "mid_stop3": 0.5
+  },
+  "rationale": "Keep the existing three-close stop and split quantity, taking one half at center and the other at the opposite edge. No scan over weights.",
+  "independence": "No new learning selection or independent later validation is claimed. Existing frozen learning selections are preserved.",
+  "costs": "Same proportional costs. Per-order minima, minimum trading lots and real short-share availability are not modeled."
+}

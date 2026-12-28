@@ -1,0 +1,30 @@
+{
+  "fixed_at_utc": "2026-12-28T22:45:55.314883+00:00",
+  "as_of": "2026-12-25",
+  "status": "Exploratory subgroup analysis on previously examined data; not independent validation.",
+  "cohort": "Same mature 507 delivered C notifications; same entry and costs as the preceding exit study.",
+  "primary_direction": "Use the signed notification-time ch_slope: >0 up, <0 down, exactly 0 zero. Never infer sign from slope_atr, which is absolute.",
+  "secondary_direction": "Near-flat if slope_atr <= 0.10 ATR per session, otherwise use ch_slope sign. This threshold already exists in prior analysis and Pine maxSlopeAtr defaults; do not optimize it.",
+  "near_flat_is_not_pine_l1Flat": "This single-axis sensitivity does not test efficiency ratio or base class and is not identical to Pine l1Flat.",
+  "policies": [
+    "original",
+    "mid_stop3",
+    "half_mid_stop3",
+    "mid_limit_stop3"
+  ],
+  "cost_scenarios": [
+    "zero_cost",
+    "base_assumption",
+    "high_cost"
+  ],
+  "sensitivities": [
+    "one-position-per-symbol chosen across the entire mature cohort before direction split",
+    "9-10月 vs 11月以降 by notification date",
+    "verification match only",
+    "EQUITY only"
+  ],
+  "benchmarks": "Existing same-entry/same-exit ETF pairs for original policy only, then partition by direction. No claim of center-limit benchmark adjustment.",
+  "descriptive": "Separately report existing 10-session notification-close changes (726 records), without mixing with cost-inclusive mature trades.",
+  "missing": "Missing direction or normalized magnitude is an explicit missing bucket, never silently imputed.",
+  "interpretation": "No causal interpretation, no new entry filters or live deployment. Compare counts, means, medians, trimmed means, win rate and lower tail together."
+}

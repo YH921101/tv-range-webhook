@@ -1,0 +1,150 @@
+{
+  "fixed_at_utc": "2026-12-28T15:10:16.764113+00:00",
+  "policies": [
+    {
+      "id": "original",
+      "label": "反対端利確・枠外3本・20日",
+      "target": "edge",
+      "stop_bars": 3,
+      "horizon": 20
+    },
+    {
+      "id": "edge_stop1",
+      "label": "反対端利確・枠外1本・20日",
+      "target": "edge",
+      "stop_bars": 1,
+      "horizon": 20
+    },
+    {
+      "id": "mid_stop3",
+      "label": "中心全量利確・枠外3本・20日",
+      "target": "mid",
+      "stop_bars": 3,
+      "horizon": 20
+    },
+    {
+      "id": "mid_stop1",
+      "label": "中心全量利確・枠外1本・20日",
+      "target": "mid",
+      "stop_bars": 1,
+      "horizon": 20
+    },
+    {
+      "id": "mid_stop1_h10",
+      "label": "中心全量利確・枠外1本・10日",
+      "target": "mid",
+      "stop_bars": 1,
+      "horizon": 10
+    },
+    {
+      "id": "mid_stop1_h5",
+      "label": "中心全量利確・枠外1本・5日",
+      "target": "mid",
+      "stop_bars": 1,
+      "horizon": 5
+    },
+    {
+      "id": "mid_loss5",
+      "label": "中心全量利確・枠外3本/終値5%損失・20日",
+      "target": "mid",
+      "stop_bars": 3,
+      "horizon": 20,
+      "loss_pct": 5
+    },
+    {
+      "id": "half_mid",
+      "label": "中心半分→反対端・枠外1本・20日",
+      "target": "edge",
+      "stop_bars": 1,
+      "horizon": 20,
+      "partial": true
+    },
+    {
+      "id": "half_mid_be",
+      "label": "中心半分→反対端・残り建値/枠外1本・20日",
+      "target": "edge",
+      "stop_bars": 1,
+      "horizon": 20,
+      "partial": true,
+      "break_even": true
+    },
+    {
+      "id": "close_trail5",
+      "label": "固定利確なし・終値5%追随/枠外1本・20日",
+      "target": "none",
+      "stop_bars": 1,
+      "horizon": 20,
+      "trail_pct": 5
+    },
+    {
+      "id": "mid_limit_stop1",
+      "label": "中心指値全量利確・枠外1本・20日",
+      "target": "mid",
+      "stop_bars": 1,
+      "horizon": 20,
+      "execution": "limit"
+    }
+  ],
+  "cost_scenarios": [
+    {
+      "name": "zero_cost",
+      "commission_bps_each_leg": 0,
+      "market_slippage_bps_each_leg": 0,
+      "short_borrow_annual_pct": 0,
+      "long_financing_annual_pct": 0
+    },
+    {
+      "name": "base_assumption",
+      "commission_bps_each_leg": 5,
+      "market_slippage_bps_each_leg": 5,
+      "short_borrow_annual_pct": 3,
+      "long_financing_annual_pct": 0
+    },
+    {
+      "name": "high_cost",
+      "commission_bps_each_leg": 10,
+      "market_slippage_bps_each_leg": 15,
+      "short_borrow_annual_pct": 30,
+      "long_financing_annual_pct": 0
+    }
+  ],
+  "study_status": "Exploratory exit-rule search on previously examined data. No genuine untouched holdout remains.",
+  "cohort": "Same 507 notifications with all 21 reference market sessions by 2026-12-25; broader 775-notification mark ledger is a separate sensitivity.",
+  "entry": "Same unconditional next-session market-open entry; no filter changes.",
+  "execution": "Daily target/stop/trail/5% loss decisions are made at close and execute next open. Stops precede target/partial decisions on a shared bar. Expiry after N sessions exits at N+1 open.",
+  "partial": "Half of initial quantity exits at the open following a center-touch decision. Remaining quantity retains its original entry and pays proportional costs/dividends/borrow. One net result per original notification.",
+  "break_even": "After the half exit actually executes, remaining close-based stop is tightened to the base-scenario entry fill. This is price breakeven, not net breakeven after fees.",
+  "trailing": "Highest favorable close since entry, initialized by base-scenario entry fill. A 5% adverse change from that close triggers next-open exit. No intraday-high hindsight.",
+  "emergency_loss": "5% adverse close change from base-scenario entry fill; execute next open. Gaps may exceed 5%.",
+  "limit": "Only the mid_limit_stop1 variant places a prior target limit. Strict intraday trade-through, with opening-gap fills protected by the limit; daily closing stops are later in time. Same as the previously checked limit assumptions.",
+  "cost_sensitivity": "Freeze execution paths using base entry anchor, then apply zero/base/high costs to identical exits; no path selection based on fee outcomes.",
+  "temporal_check": {
+    "later_signal_date_start": "2026-11-16",
+    "learning": "Only notifications whose maximum possible session-21 exit date is before 2026-11-16.",
+    "later": "Only mature notifications with signal date on/after 2026-11-16.",
+    "embargo": "Intervening notifications are excluded from selection and later-check comparisons, preserving non-overlapping maximum observation windows.",
+    "known_history": "These date-separated checks still reuse known past data; they are not prospective validation."
+  },
+  "selection": {
+    "min_learning_count": 20,
+    "minimum_later_count_for_support": 20,
+    "gates": [
+      "Base-cost mean > 0",
+      "Base-cost median > 0",
+      "10% trimmed mean > 0",
+      "Net-positive rate at least current-rule rate",
+      "10th-percentile net result no worse than current rule"
+    ],
+    "rank": "Among candidates passing all gates on learning data only, maximize positive-net percentage, then mean net return, then prefer candidate order for exact ties.",
+    "no_pass": "Recommend no rule, rather than selecting a high-win-rate losing rule.",
+    "later_evaluation": "Freeze learning selections before calculating later-check results; do not replace a failed selection with another later winner."
+  },
+  "outputs": [
+    "Full-cohort performance of every predeclared candidate",
+    "Learning selections",
+    "Date-separated later checks",
+    "Earlier/later month sensitivities",
+    "High-cost and one-position-per-symbol sensitivities",
+    "All-notification mark ledger"
+  ]
+}

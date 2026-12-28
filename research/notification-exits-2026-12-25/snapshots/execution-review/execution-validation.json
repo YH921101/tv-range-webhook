@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "independent_primary_trade_checks": 2028,
+  "status_checks": 2325,
+  "independent_benchmark_pair_checks": 1956,
+  "aggregate_groups_checked": 36,
+  "fixed_plan_hash_unchanged": true,
+  "cost_monotonicity_verified": true,
+  "primary_mature_notifications": 507,
+  "censored_notifications": 268,
+  "missing_prices_imputed": false,
+  "observed_backup_quote_patches": 2,
+  "source_screening_all_775_pass": true
+}

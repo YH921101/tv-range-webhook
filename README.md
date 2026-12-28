@@ -1,5 +1,7 @@
 # レンジ通知 v1 — TradingView → Render → Discord
 
+> 検証結果とクラウドCodexへの引き継ぎ：[CODEX_HANDOFF.md](CODEX_HANDOFF.md) ／ [買い・空売りの出口比較](research/notification-exits-2026-12-25/README.md)
+
 Pine v7（`range_v7.pine`）が引け後に送る JSON を受け取り、保存（Turso）・再検証・チャート画像・Discord 配信を行う。
 追跡と月次集計は GitHub Actions が回す。設計の背景は要件定義（Artifact「レンジ通知 要件定義」）を参照。
 

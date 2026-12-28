@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "feature_signed_slope_cross_checks": 775,
+  "mature_trade_cells": 6084,
+  "independently_checked_subgroups": 1168,
+  "arithmetic_checks": 9344,
+  "original_full_cohort_totals_preserved": true,
+  "plan_hash_unchanged": true,
+  "independent_future_validation": false
+}

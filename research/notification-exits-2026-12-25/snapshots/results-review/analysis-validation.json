@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "notifications": 775,
+  "return_cells_checked": 3555,
+  "benchmark_difference_cells_checked": 7110,
+  "feature_cells_checked": 3875,
+  "independently_checked_aggregate_groups": 32,
+  "missing_observations_preserved": true,
+  "no_production_rule_changes": true
+}

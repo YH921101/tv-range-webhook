@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-12-25",
+  "records": 507,
+  "sha256": "2465faa57da16136d642f4a73f8b2051efb645836a89362c0c13b9cfc7d42911",
+  "source": "Local pre-screened mature cohort; observed missing-bar patches applied. No raw inputs published.",
+  "groups": {
+    "日本株/買い": 191,
+    "日本株/空売り": 171,
+    "米国株/買い": 84,
+    "米国株/空売り": 61
+  }
+}
