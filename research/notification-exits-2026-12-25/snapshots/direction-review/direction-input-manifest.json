@@ -1,0 +1,35 @@
+{
+  "private_inputs_published": false,
+  "files": [
+    {
+      "local_relative_path": "outputs/results-review/features-source/features.csv",
+      "bytes": 70448,
+      "sha256": "70929717a4d445eb02eb4e52b065f375a45ef85905f95462084789f222d92fc0"
+    },
+    {
+      "local_relative_path": "outputs/exit-search/candidate-trades.csv",
+      "bytes": 6580825,
+      "sha256": "11fce61865cb66e557f0e9d41189f0a0db89a749bbb98ba6f49c1d6da6f9eb80"
+    },
+    {
+      "local_relative_path": "outputs/exit-search/half-mix-trades.csv",
+      "bytes": 627982,
+      "sha256": "0e8d12090be277a7d7b8f1d33204a71b2d4870d33b5fb2e21fd66dab9259214d"
+    },
+    {
+      "local_relative_path": "outputs/exit-search/center-limit3-trades.csv",
+      "bytes": 600830,
+      "sha256": "82dd72b63638b86ad15d11bcb7e11fc29c9eef2b341dec98969e5035aa2117d2"
+    },
+    {
+      "local_relative_path": "outputs/execution-review/benchmark-pairs.csv",
+      "bytes": 339420,
+      "sha256": "d5bf66c7dfa1474f3af9e52031299ce7f7d585ee8c83785180d405945dd494fb"
+    },
+    {
+      "local_relative_path": "outputs/results-review/notification-analysis-detail.csv",
+      "bytes": 1221500,
+      "sha256": "33999be69aa73ba6aac659090f1cd86574d0846a57aee4048f6a50d8fa9c2c5e"
+    }
+  ]
+}

@@ -38,3 +38,9 @@
 GitHub Actionsの一日保存artifactは期限切れになり得る。GitHubに保存したのは今回の集計・条件・検算・再集計コードであり、個別入力が自動でクラウドへ同期されたわけではない。新しい環境で原本を取得する場合も、既存データベース等へのアクセス権・接続設定は別途必要。レポートを読むだけなら不要。
 
 入力JSONの匿名化したハッシュ・件数は[replay-input-manifest.json](replay-input-manifest.json)。データ取得時点が変わると配当・分割調整や欠損修正も変わり得るため、再取得しただけで原本との完全一致を保証しない。
+
+## 方向別分析の追記
+
+方向別の集計・分類条件・検算をsnapshots/direction-review/に保存。方向は通知時のch_slopeの符号、ほぼ横ばいは保存slope_atrが0.10以下。元と同じ507件。新たな個別入力の公開はない。
+
+再実行にはローカルのfeatures-source/features.csv、candidate-trades.csv、half-mix-trades.csv、center-limit3-trades.csv、execution-review/benchmark-pairs.csv、results-review/notification-analysis-detail.csvを使用する。これらは上のoutputs/配下。引き継ぎ済みの[direction_analysis.py](replay/direction_analysis.py)がこれらを読み、個別明細を出力せず方向別集計を生成する。完全な実行例は[replay/README.md](replay/README.md)の追記を参照。

@@ -6,6 +6,11 @@
   "snapshot_metric_checks": 1560,
   "comparison_tolerance": 1e-09,
   "private_inputs_published": false,
-  "local_relative_links_checked": 36,
-  "aggregate_only_json_csv_scan_passed": true
+  "local_relative_links_checked": 46,
+  "aggregate_only_json_csv_scan_passed": true,
+  "direction_unit_tests": 3,
+  "total_unit_tests": 24,
+  "direction_feature_checks": 775,
+  "direction_subgroup_checks": 1168,
+  "direction_arithmetic_checks": 9344
 }

@@ -48,3 +48,23 @@ PowerShellでは1行で実行する。`--verify-snapshot`は13案×4区分×3費
 この入口は、配信確認・初期期間除外・期間中分割銘柄除外・取引カレンダー照合・通知の到着が建てる寄り前かの検査を**上流で済ませた主比較データ**を受け取る。欠損日を詰めて21本にすることや、早く決済できた例だけ採ることはしない。入力の原本性をこのスクリプトだけで証明するものではない。
 
 将来の新しい期間の成績を計算しても、借株在庫・実料率・日中の板や指値の約定順序・税・口座資金制約の検証は別途必要。発表済みの過去データを再計算して、未使用期間の独立検証とは呼ばない。
+
+## 方向別の追加分析
+
+`direction_analysis.py`は保存済み個別台帳を通知時の符号付き傾きで分け直す。新たな約定計算・データ取得はしない。全方向で重複建玉を処理してから分割し、符号だけの分類と0.10 ATR/日以下をほぼ横ばいにした分類を両方出す。入力は公開Gitに含まない。
+
+次はローカル作業領域の`outputs/`を起点にした例。クラウドでは入力を用意した実際のパスへ置き換える。PowerShellは1行にまとめる。
+
+```bash
+python research/notification-exits-2026-12-25/replay/direction_analysis.py \
+  --plan research/notification-exits-2026-12-25/snapshots/direction-review/direction-plan.json \
+  --features /private/outputs/results-review/features-source/features.csv \
+  --trades /private/outputs/exit-search/candidate-trades.csv \
+           /private/outputs/exit-search/half-mix-trades.csv \
+           /private/outputs/exit-search/center-limit3-trades.csv \
+  --benchmarks /private/outputs/execution-review/benchmark-pairs.csv \
+  --descriptive /private/outputs/results-review/notification-analysis-detail.csv \
+  --output /tmp/direction-review
+```
+
+主比較507件が全4案・3費用で一致することを検査する。方向の欠損を落とさず別群とし、未決済を完了結果に混ぜない。`direction-plan.json`の隣にある`.sha256`で元の分類条件を確認する。初期の時期分離による候補選定は更新しない。
